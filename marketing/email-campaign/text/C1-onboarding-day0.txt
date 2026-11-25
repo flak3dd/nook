@@ -1,0 +1,40 @@
+Hi {{first_name}},
+
+Thanks for downloading Nook. Spending two minutes on these three steps now
+will make everyday lookups effortless—and protect you against accidental
+lockouts later.
+
+1. Test your global shortcut:
+Press Option+Space on macOS or Alt+Space on Windows from any app to summon
+Nook. Press Esc to tuck it away and return focus to your previous window.
+
+2. Choose the right protection mode:
+A Master Passphrase (NOOKv3 Argon2id) vault moves cleanly between macOS
+and Windows—choose a strong passphrase you won't lose, because Nook cannot
+reset it. Device-bound Keychain (Mac) or DPAPI (Windows) modes are
+convenient on one computer, but stay tied to that device/user account.
+
+3. Create and test one backup today:
+Before storing irreplaceable secrets, export an encrypted .nookbackup to a
+separate drive or folder and run a non-destructive restore test to be 100%
+sure your recovery works.
+
+CLIPBOARD CARE:
+When you copy a secret field, Nook clears your clipboard automatically
+after your configured timeout—checking first that you haven't copied
+something newer in the meantime. (Keep in mind that OS clipboard history
+or third-party clipboard managers can still retain copies independently.)
+
+Read the backup & recovery guide:
+{{docs_url}}
+
+Hit a snag during setup? Just reply to this email—real humans read it.
+
+Warmly,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

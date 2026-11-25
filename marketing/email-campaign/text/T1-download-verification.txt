@@ -1,0 +1,41 @@
+Hi {{first_name}},
+
+Here are your direct links for Nook {{version}} ({{os_platform}}), along
+with the quick verification check we recommend before opening any security
+tool for the first time.
+
+Download Nook {{version}}:
+{{download_url}}
+
+Published SHA-256 checksums:
+{{checksum_url}}
+
+Documentation:
+{{docs_url}}
+
+Verify your download in 10 seconds:
+  # macOS (Terminal)
+  shasum -a 256 /path/to/Nook-{{version}}.dmg
+
+  # Windows (PowerShell)
+  Get-FileHash .\Nook-Setup-{{version}}.exe -Algorithm SHA256
+
+Compare the output against the published checksums and confirm your OS
+shows a valid developer signature before running the installer.
+
+FIRST-RUN REMINDER:
+Nook stores your vault locally and cannot reset a lost master passphrase
+or keyfile. After creating your first vault, export an encrypted
+.nookbackup and run a quick restore test.
+
+Questions or installation trouble? Reply to this email or contact
+{{feedback_email}}.
+
+Thank you,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this transactional email because you requested confirmation or a Nook download.
+Support: {{feedback_email}} · {{site_url}}
+{{postal_address}}

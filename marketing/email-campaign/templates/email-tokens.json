@@ -1,0 +1,65 @@
+{
+  "brand": {
+    "name": "Nook",
+    "wordmark": "nook.",
+    "tagline": "Your secrets, simply kept.",
+    "emblem": "✳"
+  },
+  "light": {
+    "paper": "#f8faf6",
+    "card": "#ffffff",
+    "ink": "#24352c",
+    "muted": "#68786c",
+    "sage": "#3e7655",
+    "sageHover": "#326246",
+    "line": "#dfe9df",
+    "mintSurface": "#edf6ef",
+    "lilacSurface": "#f2eff9",
+    "butterSurface": "#fbf7e4",
+    "buttonText": "#ffffff"
+  },
+  "dark": {
+    "paper": "#101915",
+    "card": "#16221b",
+    "ink": "#e9f2eb",
+    "muted": "#b9cbbf",
+    "sage": "#a7d8b4",
+    "line": "#304339",
+    "calloutSurface": "#1d2c23",
+    "buttonBackground": "#d7f0de",
+    "buttonText": "#14251a"
+  },
+  "typography": {
+    "serif": "Georgia, 'Times New Roman', serif",
+    "sans": "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+    "mono": "ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, 'Liberation Mono', monospace"
+  },
+  "mergeTags": [
+    "{{first_name}}",
+    "{{os_platform}}",
+    "{{site_url}}",
+    "{{demo_url}}",
+    "{{download_url}}",
+    "{{checksum_url}}",
+    "{{docs_url}}",
+    "{{pilot_guide_url}}",
+    "{{security_policy_url}}",
+    "{{release_notes_url}}",
+    "{{confirm_url}}",
+    "{{pricing_summary}}",
+    "{{version}}",
+    "{{supported_platforms}}",
+    "{{headline_improvement}}",
+    "{{feature_1_title}}",
+    "{{feature_1_body}}",
+    "{{feature_2_title}}",
+    "{{feature_2_body}}",
+    "{{security_fix_title}}",
+    "{{security_fix_body}}",
+    "{{compatibility_note}}",
+    "{{sender_name}}",
+    "{{feedback_email}}",
+    "{{unsubscribe_url}}",
+    "{{postal_address}}"
+  ]
+}

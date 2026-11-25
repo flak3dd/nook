@@ -1,0 +1,36 @@
+Hi {{first_name}},
+
+If you move between workstations and want your vault self-contained next
+to the app—without writing into %LOCALAPPDATA% or the Windows
+Registry—Nook Portable keeps everything inside an adjacent .\NookData\
+folder using the exact same cross-platform NOOKv3 format.
+
+Key safeguards in Nook Portable:
+- Immutable --readonly mode: Launch with --readonly when you only need to
+  view or copy a secret. Nook blocks vault writes, creation, imports,
+  exports and settings saves at the storage layer for the entire session.
+- Fail-closed Safe Eject: Clicking Eject flushes pending edits, clears
+  session keys and clipboard, and rejects OS query-removal if unsaved
+  edits cannot be written—preventing silent data loss before unplugging.
+- Opt-in local CLI agent: Off by default. Enable it only on a trusted
+  computer when you want nook-portable-cli.exe to reuse your unlocked
+  session until lock, or pass --no-agent to unlock directly per command.
+
+HONEST HOST LIMITATIONS:
+Read-only mode restricts Nook's own writes to your vault workspace, but no
+desktop program can guarantee that a host operating system, swap file,
+clipboard history, or untrusted machine leaves no traces behind. On
+less-trusted hosts, prefer a minimal Travel Vault containing only the
+credentials you actually need.
+
+Read Portable & CLI documentation:
+{{docs_url}}
+
+Stay safe out there,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

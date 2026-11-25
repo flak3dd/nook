@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 160" width="560" height="160">
+  <defs>
+    <linearGradient id="markBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE0EC"/>
+      <stop offset="100%" stop-color="#E2D9FF"/>
+    </linearGradient>
+    <linearGradient id="markPocket" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#E86199"/>
+      <stop offset="100%" stop-color="#AB3880"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Mark -->
+  <g transform="translate(20, 16)">
+    <rect x="0" y="0" width="128" height="128" rx="30" fill="url(#markBg)" stroke="#E8B8D6" stroke-width="2"/>
+    <path d="M 35 20 L 82 20 L 100 38 L 100 98 Q 100 108 90 108 L 35 108 Q 25 108 25 98 L 25 30 Q 25 20 35 20 Z" fill="#FFFFFF"/>
+    <path d="M 82 20 L 100 38 L 87 38 Q 82 38 82 33 Z" fill="#FAD1E3"/>
+    <rect x="37" y="36" width="32" height="6" rx="3" fill="#D94B82" fill-opacity="0.65"/>
+    <path d="M 21 62 Q 64 76 107 62 L 107 97 Q 107 110 94 110 L 34 110 Q 21 110 21 97 Z" fill="url(#markPocket)"/>
+    <circle cx="64" cy="87" r="15" fill="#FFF9FC"/>
+    <circle cx="64" cy="84" r="5" fill="#38264A"/>
+    <path d="M 61 86 L 67 86 L 68.5 95 L 59.5 95 Z" fill="#38264A"/>
+  </g>
+
+  <!-- Wordmark & Tagline -->
+  <text x="172" y="88" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Rounded', sans-serif" font-size="56" font-weight="800" letter-spacing="-1" fill="#24202E">Nook</text>
+  <rect x="326" y="58" width="66" height="28" rx="14" fill="#FCE0EB"/>
+  <text x="342" y="77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#C23B72">v1.1</text>
+  <text x="174" y="118" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="17" font-weight="500" fill="#615A70">Pastel notes &amp; encrypted secrets, one shortcut away.</text>
+</svg>

@@ -1,0 +1,76 @@
+{
+  "name": "Nook Semantic Design Tokens",
+  "version": "0.1.0-proposal",
+  "status": "Design proposal only; not connected to the shipping app",
+  "units": "pt on macOS; effective pixels / DIP on Windows, adjusted by system scaling",
+  "color": {
+    "light": {
+      "surfaceCanvas": "#FCF9FA",
+      "surfacePanel": "#FFFFFF",
+      "surfaceSidebar": "#F8F1F4",
+      "surfaceInput": "#FFFFFF",
+      "surfaceSelected": "#F4E7ED",
+      "surfaceWarning": "#FFF4DF",
+      "surfaceDanger": "#FFF1F2",
+      "textPrimary": "#28242B",
+      "textSecondary": "#625761",
+      "textOnAccent": "#FFFFFF",
+      "textLink": "#852E53",
+      "textWarning": "#7D4A0C",
+      "textDanger": "#A12E39",
+      "borderSubtle": "#DDD1D7",
+      "borderInteractive": "#852E53",
+      "focusRing": "#852E53",
+      "accent": "#852E53"
+    },
+    "dark": {
+      "surfaceCanvas": "#19151B",
+      "surfacePanel": "#241D25",
+      "surfaceSidebar": "#201A21",
+      "surfaceInput": "#30252F",
+      "surfaceSelected": "#5A2940",
+      "surfaceWarning": "#332719",
+      "surfaceDanger": "#3A2028",
+      "textPrimary": "#F6EEF2",
+      "textSecondary": "#D0C1CB",
+      "textOnAccent": "#19151B",
+      "textLink": "#F3A7C6",
+      "textWarning": "#F5CE82",
+      "textDanger": "#FFB9BE",
+      "borderSubtle": "#705965",
+      "borderInteractive": "#F3A7C6",
+      "focusRing": "#F3A7C6",
+      "accent": "#F3A7C6"
+    }
+  },
+  "typography": {
+    "family": "Platform system font; monospaced only for codes and technical data",
+    "body": { "size": 13, "weight": "regular", "lineHeightMultiple": 1.35 },
+    "bodyEmphasis": { "size": 13, "weight": "semibold" },
+    "secondary": { "size": 12, "weight": "regular" },
+    "sectionHeading": { "size": 15, "weight": "semibold" },
+    "screenHeading": { "size": 20, "weight": "semibold" },
+    "largeHeading": { "size": 24, "weight": "semibold" },
+    "supportsSystemTextScaling": true,
+    "designTargetMaximumTextScale": 2.0
+  },
+  "spacing": { "xxs": 4, "xs": 8, "sm": 12, "md": 16, "lg": 24, "xl": 32 },
+  "radius": { "small": 6, "control": 8, "card": 12, "window": 16 },
+  "control": { "minimumPointerTarget": 32, "preferredButtonHeight": 36, "focusRingThickness": 2 },
+  "layout": {
+    "preferredWindow": { "width": 1024, "height": 660 },
+    "minimumWindow": { "width": 680, "height": 410 },
+    "threeColumnThreshold": 960,
+    "twoColumnThreshold": 760,
+    "wideNavigationWidth": 168,
+    "wideListWidth": 240
+  },
+  "motion": { "standardTransitionMs": 120, "reducedMotion": "No spatial animation; use an immediate change or a brief fade." },
+  "accessibility": {
+    "normalTextContrastTarget": 4.5,
+    "largeTextContrastTarget": 3.0,
+    "interactiveBoundaryContrastTarget": 3.0,
+    "respectOperatingSystemHighContrast": true,
+    "notes": "All values are design targets. Validate actual foreground/background pairs, opacity, system overrides, focus states and text scaling in the native app before claiming compliance."
+  }
+}

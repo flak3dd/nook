@@ -1,0 +1,41 @@
+Hi {{first_name}},
+
+You're invited to test-drive the Nook Private Pilot for {{os_platform}}.
+
+BEFORE YOU BEGIN:
+Please start with synthetic or non-critical notes and credentials first,
+and run at least one encrypted backup-and-restore check before deciding
+whether to trust it with everyday secrets.
+
+Download Nook Pilot:
+{{download_url}}
+
+Verify SHA-256 checksums:
+{{checksum_url}}
+
+Pilot Quick-Start Guide:
+{{pilot_guide_url}}
+
+Three things to test in your first 10 minutes:
+1. Summon, find & copy: Press Option+Space (Mac) or Alt+Space (Windows),
+create a sample item with a secret field, lock Nook, unlock it, and copy
+the field back into another app.
+2. Backup & restore drill: Export an encrypted .nookbackup to a separate
+folder and test restoring it so you can verify recovery works end-to-end
+on your machine.
+3. Clarity & keyboard check: Notice anywhere a state—locked, unlocked,
+saved, read-only, or error—feels unclear or requires too many clicks.
+
+Sending feedback safely:
+Hit reply or write to {{feedback_email}}. Please never include real
+passwords, tokens, or vault files—just your OS version and steps to
+reproduce.
+
+Thank you for helping make Nook solid,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

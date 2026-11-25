@@ -1,0 +1,34 @@
+Hi {{first_name}},
+
+Nook {{version}} is now available for {{supported_platforms}}.
+
+What's new & improved:
+- {{feature_1_title}}: {{feature_1_body}}
+- {{feature_2_title}}: {{feature_2_body}}
+- {{security_fix_title}}: {{security_fix_body}}
+
+UPGRADE & COMPATIBILITY NOTES:
+{{compatibility_note}}
+As a good habit before any upgrade, make sure you have a current,
+restore-tested .nookbackup stored separately.
+
+Download Nook {{version}}:
+{{download_url}}
+
+Full release notes:
+{{release_notes_url}}
+
+Verify SHA-256 checksums:
+{{checksum_url}}
+
+Spot anything unexpected after updating? Hit reply or write to
+{{feedback_email}} (without including vault contents or credentials).
+
+Thanks for using Nook,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

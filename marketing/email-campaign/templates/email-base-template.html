@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <title>{{EMAIL_SUBJECT}}</title>
+  <style>
+    :root { color-scheme: light dark; supported-color-schemes: light dark; }
+    body { margin: 0; padding: 0; width: 100% !important; -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; background-color: #f8faf6; color: #24352c; }
+    table, td { border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+    a { color: #3e7655; }
+    .preheader { display: none !important; visibility: hidden; mso-hide: all; font-size: 1px; line-height: 1px; max-height: 0; max-width: 0; opacity: 0; overflow: hidden; }
+    @media only screen and (max-width: 620px) {
+      .email-container { width: 100% !important; }
+      .card-pad { padding: 26px 20px !important; }
+      .h1-title { font-size: 26px !important; line-height: 1.25 !important; }
+    }
+    @media (prefers-color-scheme: dark) {
+      body, .email-bg { background-color: #101915 !important; color: #e9f2eb !important; }
+      .email-card { background-color: #16221b !important; border-color: #304339 !important; }
+      .text-primary { color: #e9f2eb !important; }
+      .text-muted { color: #b9cbbf !important; }
+      .brand-wordmark { color: #e9f2eb !important; }
+      .brand-dot, .kicker-text, .accent-link { color: #a7d8b4 !important; }
+      .divider-line { border-color: #304339 !important; }
+      .callout-mint, .callout-lilac, .callout-butter { background-color: #1d2c23 !important; border-color: #304339 !important; }
+      .kbd-pill { background-color: #24352c !important; border-color: #425b4b !important; color: #d7f0de !important; }
+      .btn-primary { background-color: #d7f0de !important; color: #14251a !important; }
+    }
+  </style>
+</head>
+<body class="email-bg" style="margin:0;padding:0;background-color:#f8faf6;color:#24352c;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <div class="preheader">{{EMAIL_PREHEADER}}&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;</div>
+
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="email-bg" style="background-color:#f8faf6;">
+    <tr>
+      <td align="center" style="padding:32px 16px 40px 16px;">
+        <table role="presentation" width="580" cellspacing="0" cellpadding="0" border="0" class="email-container" style="width:580px;max-width:580px;">
+          <!-- Header -->
+          <tr>
+            <td style="padding:0 4px 18px 4px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td align="left" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:21px;font-weight:700;letter-spacing:-0.02em;color:#24352c;">
+                    <a href="{{site_url}}" class="brand-wordmark" style="color:#24352c;text-decoration:none;">nook<span class="brand-dot" style="color:#3e7655;">.</span></a>
+                  </td>
+                  <td align="right" class="text-muted" style="font-family:ui-monospace,SFMono-Regular,'Cascadia Mono',Consolas,monospace;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#68786c;">
+                    {{EMAIL_BADGE}}
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Main Card -->
+          <tr>
+            <td class="email-card card-pad" style="background-color:#ffffff;border:1px solid #dfe9df;border-radius:14px;padding:34px 36px;">
+              <p class="kicker-text" style="margin:0 0 10px 0;font-family:ui-monospace,SFMono-Regular,'Cascadia Mono',Consolas,monospace;font-size:11px;font-weight:600;letter-spacing:0.1em;text-transform:uppercase;color:#3e7655;">
+                ✳ &nbsp;{{EMAIL_KICKER}}
+              </p>
+              <h1 class="h1-title text-primary" style="margin:0 0 20px 0;font-family:Georgia,'Times New Roman',serif;font-size:30px;font-weight:400;line-height:1.22;letter-spacing:-0.01em;color:#24352c;">
+                {{EMAIL_HEADLINE_HTML}}
+              </h1>
+
+              {{EMAIL_BODY_HTML}}
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:26px;">
+                <tr>
+                  <td class="divider-line" style="border-top:1px solid #dfe9df;padding-top:18px;font-size:14px;line-height:1.6;color:#68786c;">
+                    {{EMAIL_SIGNOFF_HTML}}
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:20px 8px 0 8px;text-align:left;font-size:12px;line-height:1.6;color:#68786c;" class="text-muted">
+              <p style="margin:0 0 6px 0;"><strong>nook.</strong> — Your secrets, simply kept.</p>
+              <p style="margin:0 0 6px 0;">{{EMAIL_FOOTER_REASON}}</p>
+              <p style="margin:0;">{{EMAIL_FOOTER_LINKS}} &nbsp;·&nbsp; {{postal_address}}</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

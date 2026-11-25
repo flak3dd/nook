@@ -1,0 +1,22 @@
+Hi {{first_name}},
+
+Someone (hopefully you) asked to hear when Nook—our simple, offline
+desktop vault for macOS and Windows—opens its private pilot and public
+release.
+
+Confirm your email address here:
+{{confirm_url}}
+
+We send only quiet, useful updates—no spam, no weekly filler.
+
+If you didn't request this, simply ignore this message and you won't hear
+from us again.
+
+Warmly,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this transactional email because you requested confirmation or a Nook download.
+Support: {{feedback_email}} · {{site_url}}
+{{postal_address}}

@@ -1,0 +1,48 @@
+Hi {{first_name}},
+
+Security apps love dramatic adjectives. Before you ever put an important
+password or note into Nook, we'd rather tell you plainly how it works—and
+where its limits are.
+
+What Nook is designed to do:
+- Strong local vault encryption (NOOKv3): Passphrase-protected vaults
+  derive keys with RFC 9106 Argon2id and encrypt your data with
+  AES-256-GCM. You can also require a separate keyfile kept independently
+  from the vault.
+- Fail-closed saving: If a vault file changes unexpectedly on disk or
+  cannot be verified, Nook pauses saving instead of silently overwriting
+  your data—preserving versions so you can resolve conflicts safely.
+- Clear lock & clipboard hygiene: Deadline-based auto-lock, masked values
+  by default, and clipboard clearing that verifies Nook's copied value is
+  still present before clearing.
+
+What Nook intentionally does not promise:
+- No password-reset backdoor: Because there is no Nook server holding your
+  keys, losing your master passphrase (or a required keyfile) means we
+  cannot recover your vault. Keeping an independent, restore-tested backup
+  matters.
+- Offline single-writer focus: Multi-device syncing is not presented as a
+  supported workflow today. If a vault lives inside a synced folder, Nook
+  surfaces unexpected disk changes as conflicts rather than guessing which
+  edit won.
+- No host-OS magic: No desktop app can override a compromised machine, OS
+  swap/pagefile behaviour, or clipboard history held by another program.
+  We state those boundaries clearly in the app instead of pretending they
+  don't exist.
+
+Pre-release review in progress:
+Security review, signed installers and clean-machine recovery drills are
+underway. We won't open public downloads or ask anyone to rely on Nook for
+irreplaceable secrets until those gates pass.
+
+Have a question about the vault format, keyfiles, or threat model? Hit
+reply—I'm happy to walk through the details.
+
+Best,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

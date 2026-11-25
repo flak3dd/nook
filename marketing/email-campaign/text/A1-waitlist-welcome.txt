@@ -1,0 +1,45 @@
+Hi {{first_name}},
+
+Thanks for joining the Nook list.
+
+Most tools that hold passwords, recovery codes and API keys feel like
+sprawling enterprise dashboards—or end up scattered across plain-text
+sticky notes. We built Nook to feel quieter: a local encrypted vault in
+your macOS menu bar or Windows system tray that opens with one shortcut
+(Option+Space on Mac, Alt+Space on Windows).
+
+What Nook is built around:
+- Offline-first local vaults: Encrypted local files (Argon2id +
+  AES-256-GCM)—no mandatory cloud account or remote server required.
+- Fast keyboard retrieval: Summon Nook over any app, search by title,
+  folder or field label, copy the exact value or TOTP 2FA code, and return
+  straight to your work.
+- Separate vaults, calm themes: Keep Personal, Work, Client and Travel
+  vaults isolated, each with its own soft light or dark pastel palette.
+- Built for real notes too: Markdown preview, interactive checklists,
+  encrypted file attachments and developer tools like local .env drift
+  comparison.
+
+Where we are right now:
+Nook is currently finishing pre-release security hardening and review
+before inviting our first private pilot cohort. You'll be among the first
+to know when trusted builds are ready.
+
+Quick question (just hit reply): what are you mainly hoping to keep in
+Nook—logins, API keys/.env configs, or private notes—and are you on macOS,
+Windows, or both?
+
+Explore the fictional browser demo:
+{{demo_url}}
+
+Read launch status:
+{{site_url}}#availability
+
+Warmly,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>Nook-Setup</AssemblyName>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>1.1.0</Version>
+    <ApplicationIcon>..\Nook.App\Assets\Nook.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\Nook.App\Assets\Nook.ico" Link="Assets\Nook.ico" />
+    <EmbeddedResource Include="Payload\payload.zip" Condition="Exists('Payload\payload.zip')" />
+  </ItemGroup>
+</Project>

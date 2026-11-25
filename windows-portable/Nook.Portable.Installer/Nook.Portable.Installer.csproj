@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>Nook-Portable-Installer</AssemblyName>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>1.1.0</Version>
+    <ApplicationIcon>..\..\windows\Nook.App\Assets\Nook.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\windows\Nook.App\Assets\Nook.ico" Link="Assets\Nook.ico" />
+    <EmbeddedResource Include="Payload\portable-payload.zip" Condition="Exists('Payload\portable-payload.zip')" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Nook.Portable.Core\Nook.Portable.Core.csproj" />
+  </ItemGroup>
+</Project>

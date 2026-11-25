@@ -1,0 +1,28 @@
+Hi {{first_name}},
+
+A few weeks ago you checked out Nook—our offline-first desktop vault for
+passwords, recovery codes, API keys and private notes.
+
+If life got busy and you haven't had a moment to try it yet, the latest
+signed release for macOS and Windows is right here:
+{{download_url}}
+
+Verify SHA-256 checksums:
+{{checksum_url}}
+
+And if you did try Nook and decided it wasn't for you, a one-sentence
+reply would mean a lot: was there a missing feature, a platform quirk, or
+just not the right timing? Honest feedback directly guides what we work on
+next.
+
+No pressure at all—if you'd rather not get product emails from us, there's
+a one-click unsubscribe link below.
+
+Warmly,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

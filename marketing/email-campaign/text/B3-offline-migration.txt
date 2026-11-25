@@ -1,0 +1,36 @@
+Hi {{first_name}},
+
+Moving your logins and secrets to a calmer tool shouldn't mean uploading
+an unencrypted export to someone else's web importer.
+
+Nook parses exports directly on your own computer from:
+- Bitwarden: JSON and CSV exports.
+- 1Password: CSV and .1pux archives.
+- KeePass 2.x: XML exports.
+- Browsers: Chrome, Edge and Firefox CSV exports.
+
+Before committing anything, Nook previews what it found—preserving TOTP
+2FA seeds and skipping duplicates cleanly—and leaves your original export
+file untouched until you're ready to remove it.
+
+STEP 2: VERIFY YOUR RECOVERY PLAN
+Right after importing, export an encrypted .nookbackup to a separate drive
+and run a quick restore check. You can also generate an offline printable
+Emergency Recovery Sheet (HTML with inline 2FA QR codes—clearly flagged as
+unencrypted output so you print it, file it safely offline, and delete the
+temporary HTML).
+
+Download Nook & import offline:
+{{download_url}}
+
+Step-by-step migration guide:
+{{docs_url}}
+
+Best,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

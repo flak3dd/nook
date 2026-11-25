@@ -1,0 +1,42 @@
+Hi {{first_name}},
+
+If your workday jumps between terminals, staging boxes, local .env configs
+and a dozen API dashboards, browser-first password managers usually get in
+your way.
+
+Nook pairs a calm desktop UI with a focused local developer toolkit:
+- Directory Secret Scanner: Press Cmd+Shift+D / Ctrl+Shift+D to scan a
+  project folder for .env files, JSON/YAML/TOML configs, API tokens and
+  private keys—skipping node_modules and .git—with a full preview before
+  you import.
+- Local .env Drift Diff: Compare a local .env file against an organised
+  Nook folder side-by-side to spot missing or changed keys and sync
+  intentionally.
+- Built-in Dev Crypto Tools: Generate Ed25519 SSH keypairs straight into
+  an encrypted note and inspect JWT headers and expiry claims completely
+  offline.
+- Quick Launch Dock: Pin dev servers, routers and staging hosts with
+  colour tags and jump to them via Cmd+1–9 / Ctrl+1–9.
+- CLI Runner (nook-cli): Run commands with secrets injected directly into
+  process environment variables:
+
+  nook-cli env my-project -- ./scripts/deploy.sh
+  nook-cli totp github-prod
+
+Advanced tools stay neatly tucked away so everyday search, lock and copy
+never feels crowded.
+
+Download Nook for your workflow:
+{{download_url}}
+
+CLI & Dev Toolkit Docs:
+{{docs_url}}
+
+Happy shipping,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

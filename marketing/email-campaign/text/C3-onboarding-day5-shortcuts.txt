@@ -1,0 +1,38 @@
+Hi {{first_name}},
+
+Once you've added a handful of notes and credentials, four small habits
+make Nook feel almost invisible:
+
+1. Drive everything from the keyboard:
+Cmd+F / Ctrl+F focuses search, Cmd+N / Ctrl+N creates a note, Cmd+L /
+Ctrl+L locks immediately, and Esc steps back out of overlays, search, and
+the panel.
+
+2. Import 2FA in two seconds:
+Click QR 2FA inside any note to decode an otpauth:// QR code from a
+clipboard image or screenshot file, then copy rolling 6-digit TOTP codes
+anytime.
+
+3. Check your Security Health locally:
+Open the shield dashboard to spot reused passwords, weak entries, logins
+without 2FA and expiring tokens—computed locally on your machine. (The
+optional k-Anonymity breach check only runs if you explicitly click it.)
+
+4. Recover mistakes calmly:
+Need an earlier version of a note? Open the revision history menu in the
+note header, or restore soft-deleted items from the 30-day Trash bin.
+
+See all shortcuts & features:
+{{docs_url}}
+
+Is there a shortcut or everyday task in Nook that still takes one step too
+many? Reply and let us know.
+
+Best,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

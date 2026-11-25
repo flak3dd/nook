@@ -1,0 +1,38 @@
+Hi {{first_name}},
+
+When we designed Nook, we noticed how much friction sneaks into everyday
+credential lookups: opening a browser, unlocking a slow extension, hunting
+through nested menus, then losing track of the window you were actually
+working in.
+
+So we stripped the daily loop down to three calm steps:
+- 01 / Keep: Put passwords, recovery codes, API keys and short runbook
+  notes together in one encrypted desktop vault.
+- 02 / Find: Press your hotkey, type a few characters, and see the exact
+  item and field label before copying.
+- 03 / Remember: Keep the small reminders, SSH targets and Markdown
+  checklists right beside the credentials they belong to.
+
+Try the browser demo (fictional data only):
+You can explore the interactive concept demo on our site right now—try
+searching "email" or switching categories. It runs entirely with fictional
+placeholder items and never saves anything (please don't type real secrets
+into it).
+
+Try the fictional demo:
+{{demo_url}}
+
+Read the FAQ:
+{{site_url}}#faq
+
+Next up on our side: wrapping up clean-machine testing and code-signed
+release builds for our Private Pilot group.
+
+Speak soon,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

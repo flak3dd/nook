@@ -1,0 +1,33 @@
+Hi {{first_name}},
+
+One of the fastest ways to make Nook feel genuinely calm is splitting your
+items into separate encrypted vaults—and pinning a distinct pastel palette
+to each one.
+
+Open the top-bar vault selector to create or switch isolated vaults:
+- Personal: Pair with Sakura Blush or Buttercream for everyday logins and
+  recovery codes.
+- Work / Production: Pair with Espresso Matcha or Midnight Sakura so
+  high-stakes credentials look unmistakably different.
+- Client or Project: Keep contract credentials isolated in their own .nook
+  file you can archive when a project wraps.
+- Travel: Use Travel Vault Export in Settings to create a filtered vault
+  containing only the specific folders you actually need on the road.
+
+TURN NOTES INTO INTERACTIVE RUNBOOKS:
+Click Preview inside any note to render Markdown headings, fenced code
+blocks (with 1-click Copy), and clickable - [ ] checklists—handy for
+server setups, renewal checklists, or emergency procedures. You can also
+attach encrypted files (.pem, .p12, .ovpn, PDFs up to 5 MB) right inside a
+note.
+
+Which theme did you land on first? Reply and tell us your favourite.
+
+Enjoy the calm,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

@@ -1,0 +1,47 @@
+Hi {{first_name}},
+
+Nook is officially live.
+
+Nook sits quietly in your macOS menu bar or Windows system tray until you
+need a password, recovery code, API token, or private note. Press
+Option+Space or Alt+Space, search in milliseconds, copy the exact value
+you need, and return straight to your work—with no mandatory cloud account
+and no browser bloat.
+
+Highlights in Nook:
+- Cross-platform NOOKv3 vaults: Local RFC 9106 Argon2id + AES-256-GCM
+  encryption (+ optional separate keyfile). The same encrypted vault
+  format opens on macOS and Windows.
+- Isolated vaults & 9 pastel themes: Separate Personal, Work, Client and
+  Travel vaults cleanly—each with its own Light or Dark pastel palette so
+  you always know which vault is active.
+- 2FA TOTP, Markdown & attachments: Live 6-digit rolling 2FA codes, QR 2FA
+  import, interactive Markdown checklists, and encrypted certificates or
+  files stored inside your vault.
+- Offline migration & safe recovery: Import from Bitwarden, 1Password,
+  KeePass, or browsers locally, export encrypted .nookbackup files, and
+  generate printable Emergency Recovery Sheets.
+
+Availability & pricing:
+{{pricing_summary}} — Signed downloads and verified SHA-256 checksums are published on our site.
+
+Download Nook:
+{{download_url}}
+
+Verify SHA-256 checksums:
+{{checksum_url}}
+
+Security & Privacy Overview:
+{{security_policy_url}}
+
+Thank you for waiting patiently while we took the extra care to ship Nook
+properly.
+
+Warmly,
+{{sender_name}} · Nook
+
+---
+nook. — Your secrets, simply kept.
+You received this email because you signed up for Nook updates.
+Unsubscribe: {{unsubscribe_url}} · Privacy & Security: {{security_policy_url}}
+{{postal_address}}

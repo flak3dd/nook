@@ -1,0 +1,38 @@
+# macOS & OS artifacts
+.DS_Store
+._*
+
+# SwiftPM & build outputs
+.build/
+.swiftpm/
+build/
+
+# .NET / WPF build outputs
+bin/
+obj/
+*.user
+*.suo
+
+# Release bundles & archives
+dist/
+*.zip
+*.dmg
+*.pkg
+
+# Local scratch & tooling directories
+.work/
+.kombai/
+.manus/
+.wrangler/
+
+# Vaults, backups, keyfiles & local secrets
+*.nook
+*.nookbackup
+*.nookkey
+NookData/
+.env
+.env.*
+!.env.example
+
+# Separate nested git repository
+nook-website/

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>nook-portable-cli</AssemblyName>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>1.1.0</Version>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <TrimmerRootAssembly Include="Nook.Core" />
+    <TrimmerRootAssembly Include="Nook.Portable.Core" />
+    <TrimmerRootAssembly Include="nook-portable-cli" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Nook.Portable.Core\Nook.Portable.Core.csproj" />
+  </ItemGroup>
+</Project>

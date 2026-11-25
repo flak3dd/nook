@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>NookPortable</AssemblyName>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>1.1.0</Version>
+    <ApplicationIcon>..\..\windows\Nook.App\Assets\Nook.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\windows\Nook.App\Assets\Nook.ico" Link="Assets\Nook.ico" />
+    <Compile Include="..\..\windows\Nook.App\Interop\Win32Interop.cs" Link="Interop\Win32Interop.cs" />
+    <Compile Include="..\..\windows\Nook.App\Interop\WindowsAutoTypeAndQr.cs" Link="Interop\WindowsAutoTypeAndQr.cs" />
+    <Compile Include="..\..\windows\Nook.App\Controls\NookLogoControl.cs" Link="Controls\NookLogoControl.cs" />
+    <Compile Include="..\..\windows\Nook.App\UI\SharedVaultUiBuilders.cs" Link="UI\SharedVaultUiBuilders.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Nook.Portable.Core\Nook.Portable.Core.csproj" />
+  </ItemGroup>
+</Project>

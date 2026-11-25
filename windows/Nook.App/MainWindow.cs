@@ -1,0 +1,947 @@
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Nook.App.Controls;
+using Nook.App.Interop;
+using Nook.App.UI;
+using Nook.Core.Models;
+using Nook.Core.Security;
+using Nook.Core.Services;
+using Nook.Core.Storage;
+
+using Forms = System.Windows.Forms;
+using MediaColor = System.Windows.Media.Color;
+using WpfBrushes = System.Windows.Media.Brushes;
+using WpfButton = System.Windows.Controls.Button;
+using WpfCheckBox = System.Windows.Controls.CheckBox;
+using WpfComboBox = System.Windows.Controls.ComboBox;
+using WpfContextMenu = System.Windows.Controls.ContextMenu;
+using WpfCursors = System.Windows.Input.Cursors;
+using WpfFontFamily = System.Windows.Media.FontFamily;
+using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
+using WpfOrientation = System.Windows.Controls.Orientation;
+using WpfPanel = System.Windows.Controls.Panel;
+using WpfTextBox = System.Windows.Controls.TextBox;
+
+namespace Nook.App;
+
+internal sealed partial class MainWindow : Window
+{
+    private enum OverlayMode { None, Settings, SmartImport, EndpointEditor, SecretLifecycle, SecurityHealth }
+    private enum SmartImportTab { Paste, DirectoryScan, VaultImport, EnvDiff }
+
+    private VaultStore _vaultStore = new();
+    private readonly SettingsStore _settingsStore = new();
+    private readonly WindowsClipboardService _clipboard = new();
+    private readonly EndpointProbeService _prober = new();
+    private VaultSyncGuard _syncGuard = new();
+    private readonly UnlockRateLimiter _rateLimiter = new();
+    private readonly EventWaitHandle _summonEvent;
+
+    private AppSettings _settings;
+    private VaultProtectionMode _protectionMode;
+    private VaultSessionKey? _sessionKey;
+    private string? _selectedKeyfilePath;
+    private byte[]? _selectedKeyfileBytes;
+    private readonly HashSet<string> _travelSelectedFolders = new(StringComparer.OrdinalIgnoreCase);
+    private bool _travelIncludeQuickLaunch;
+    private List<NoteItem> _notes = [];
+    private List<QuickLaunchItem> _quickLaunchItems = [];
+    private readonly Dictionary<Guid, EndpointHealthStatus> _endpointStatuses = [];
+    private readonly Dictionary<Guid, string> _baselineSecretValues = [];
+    private readonly Dictionary<Guid, (string Title, string Body, string? Folder)> _baselineNoteSnapshots = [];
+    private readonly HashSet<Guid> _revealedSecretIds = [];
+    private readonly HashSet<string> _collapsedFolders = new(StringComparer.OrdinalIgnoreCase);
+
+    private Guid? _selectedNoteId;
+    private string _searchQuery = string.Empty;
+    private bool _isLocked;
+    private bool _isPinned;
+    private bool _isViewingTrash;
+    private bool _isPreviewMode;
+    private bool _isRecordingHotKey;
+    private bool _isPresentingDialog;
+    private bool _hasLoadedVault;
+    private bool _smartSortIncludeEmpty = true;
+    private OverlayMode _overlay = OverlayMode.None;
+    private string? _hotKeyError;
+    private string? _vaultError;
+    private string? _unlockError;
+    private string? _smartBanner;
+
+    // Breach check & .env diff state
+    private List<BreachCheckFinding> _breachFindings = [];
+    private bool _isCheckingBreaches;
+    private string? _breachError;
+    private string _diffFolder = string.Empty;
+    private string _diffEnvPath = string.Empty;
+    private DotEnvDiffReport? _diffReport;
+    private string? _diffStatus;
+    private string _importFolderOverride = string.Empty;
+    private string? _importStatus;
+
+    private NoteItem? _undoPreviousNote;
+    private List<Guid>? _undoCreatedIds;
+
+    // Context for inline modal sheets
+    private QuickLaunchItem? _editingEndpoint;
+    private string _editingEndpointTitle = string.Empty;
+    private string _editingEndpointAddress = string.Empty;
+    private QuickLaunchKind _editingEndpointKind = QuickLaunchKind.Server;
+    private QuickLaunchColor? _editingEndpointColor;
+    private (Guid NoteId, Guid SecretId)? _lifecycleTarget;
+
+    // Smart Import overlay state
+    private SmartImportTab _smartImportTab = SmartImportTab.Paste;
+    private bool _smartImportDirTab => _smartImportTab == SmartImportTab.DirectoryScan;
+    private string _scanDirPath = string.Empty;
+    private string _scanFolderName = string.Empty;
+    private bool _scanCodeForApiKeys = true;
+    private bool _scanIncludeExamples;
+    private bool _isScanningDir;
+    private DirectoryScanResult? _scanResult;
+    private HashSet<Guid> _selectedScannedIds = [];
+    private string? _scanError;
+
+    private IntPtr _hwnd;
+    private IntPtr _previousForegroundHwnd;
+    private DateTimeOffset? _lastHiddenAt;
+    private Forms.NotifyIcon? _trayIcon;
+    private CancellationTokenSource? _probeCts;
+    private readonly DispatcherTimer _saveDebounceTimer;
+    private readonly DispatcherTimer _totpTickTimer;
+    private readonly DispatcherTimer _idleLockTimer;
+    private readonly List<(SecretEntry Entry, TextBlock CodeText, TextBlock CountdownText)> _liveTotpBindings = [];
+
+    // Memoized derived vault indices (invalidated via InvalidateVaultCaches)
+    private int _vaultVersion;
+    private int _cachedActiveVer = -1;
+    private List<NoteItem> _cachedActiveNotes = [];
+    private int _cachedTrashedVer = -1;
+    private List<NoteItem> _cachedTrashedNotes = [];
+    private int _cachedReusedVer = -1;
+    private HashSet<Guid> _cachedReusedIds = [];
+
+    // Root UI containers rebuilt/styled dynamically
+    private readonly Border _outerFrame = new();
+    private readonly Grid _rootGrid = new();
+    private readonly Border _toolbarHost = new();
+    private readonly Border _mainContentHost = new();
+    private readonly Border _quickLaunchHost = new();
+    private readonly Border _footerHost = new();
+    private Border? _sidebarHost;
+    private Border? _editorHost;
+    private WpfTextBox? _searchBox;
+    private TextBlock? _quickPasteChipText;
+    private Border? _quickPasteChipBorder;
+    private StackPanel? _secretsStackHost;
+
+    private static readonly WpfFontFamily MonoFont = new("Cascadia Mono, Consolas, Courier New");
+    private static readonly WpfFontFamily UiFont = new("Segoe UI Variable Display, Segoe UI");
+
+    private PastelTheme EffectiveTheme => _settings.EffectiveTheme(WindowsSystemThemeHelper.IsSystemDarkMode());
+    private PastelPalette Palette => EffectiveTheme.Palette();
+
+    private static VaultStore CreateVaultStoreForProfile(VaultProfile profile)
+    {
+        if (!string.IsNullOrWhiteSpace(profile.VaultPath))
+        {
+            var fullVault = Path.GetFullPath(profile.VaultPath);
+            var keyPath = fullVault + ".dpapikey";
+            return new VaultStore(fullVault, new DpapiMasterKeyStore(keyPath));
+        }
+        return new VaultStore();
+    }
+
+    public MainWindow(EventWaitHandle summonEvent, bool startHidden)
+    {
+        _summonEvent = summonEvent;
+        _settings = _settingsStore.Load();
+        var activeProfile = _settings.EnsureActiveProfile();
+        _vaultStore = CreateVaultStoreForProfile(activeProfile);
+        _protectionMode = SafeDetectProtectionMode();
+        _isLocked = _protectionMode == VaultProtectionMode.Passphrase;
+
+        Title = "Nook";
+        Width = 860;
+        Height = 535;
+        MinWidth = 700;
+        MinHeight = 430;
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = WpfBrushes.Transparent;
+        Topmost = true;
+        ShowInTaskbar = false;
+        FontFamily = UiFont;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+        _saveDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
+        _saveDebounceTimer.Tick += (_, _) =>
+        {
+            _saveDebounceTimer.Stop();
+            FlushSave();
+        };
+
+        _totpTickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _totpTickTimer.Tick += (_, _) =>
+        {
+            if (IsVisible && !_isLocked && _overlay == OverlayMode.None)
+            {
+                RefreshLiveTotpLabelsInPlace();
+            }
+        };
+
+        _idleLockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _idleLockTimer.Tick += (_, _) =>
+        {
+            if (!_isLocked && _hasLoadedVault && (int)_settings.AutoLock > 0)
+            {
+                if (Win32Interop.GetSystemIdleTime().TotalSeconds >= (int)_settings.AutoLock)
+                {
+                    LockNow();
+                }
+            }
+        };
+        _idleLockTimer.Start();
+
+        _clipboard.StatusChanged += RebuildFooter;
+
+        BuildWindowSkeleton();
+        if (!_isLocked) LoadVaultIfNeeded();
+        RebuildAll();
+
+        Loaded += OnWindowLoaded;
+        Deactivated += OnWindowDeactivated;
+        PreviewKeyDown += OnPreviewKeyDown;
+
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
+        InitializeSystemTray();
+        ListenForExternalSummon();
+
+        if (!startHidden)
+        {
+            ShowSummonedPanel();
+        }
+        else
+        {
+            // Ensure HWND exists for global RegisterHotKey even when starting hidden in system tray
+            var helper = new WindowInteropHelper(this);
+            _hwnd = helper.EnsureHandle();
+            AttachWndProcHook();
+            RegisterConfiguredHotKey();
+            Win32Interop.ApplyScreenCaptureProtection(_hwnd, _settings.HideFromScreenShare);
+        }
+    }
+
+    private VaultProtectionMode SafeDetectProtectionMode()
+    {
+        try { return _vaultStore.CurrentProtectionMode(); }
+        catch { return VaultProtectionMode.Keychain; }
+    }
+
+    private void InvalidateVaultCaches() => _vaultVersion++;
+
+    private void RefreshLiveTotpLabelsInPlace()
+    {
+        if (_liveTotpBindings.Count == 0) return;
+        var p = Palette;
+        foreach (var (entry, codeTb, countdownTb) in _liveTotpBindings)
+        {
+            if (TotpGenerator.SnapshotFor(entry) is { } snap)
+            {
+                codeTb.Text = $"⏱ {snap.FormattedCode}";
+                countdownTb.Text = $"{snap.SecondsRemaining}s";
+                countdownTb.Foreground = snap.SecondsRemaining <= 5 ? WpfBrushes.DarkOrange : BrushOf(p.SecondaryInk);
+            }
+        }
+    }
+
+    private List<NoteItem> ActiveNotes
+    {
+        get
+        {
+            if (_cachedActiveVer != _vaultVersion)
+            {
+                _cachedActiveNotes = _notes.Where(n => !n.IsTrashed).ToList();
+                _cachedActiveVer = _vaultVersion;
+            }
+            return _cachedActiveNotes;
+        }
+    }
+
+    private List<NoteItem> TrashedNotes
+    {
+        get
+        {
+            if (_cachedTrashedVer != _vaultVersion)
+            {
+                _cachedTrashedNotes = _notes.Where(n => n.IsTrashed).OrderByDescending(n => n.DeletedAt).ToList();
+                _cachedTrashedVer = _vaultVersion;
+            }
+            return _cachedTrashedNotes;
+        }
+    }
+
+    private HashSet<Guid> ReusedSecretIds
+    {
+        get
+        {
+            if (_cachedReusedVer != _vaultVersion)
+            {
+                _cachedReusedIds = VaultHygiene.ReusedSecretIds(ActiveNotes);
+                _cachedReusedVer = _vaultVersion;
+            }
+            return _cachedReusedIds;
+        }
+    }
+
+    private List<NoteItem> FilteredNotes => (_isViewingTrash ? TrashedNotes : ActiveNotes)
+        .Where(n => n.Matches(_searchQuery))
+        .OrderByDescending(n => _isViewingTrash ? false : n.IsPinned)
+        .ThenByDescending(n => _isViewingTrash ? (n.DeletedAt ?? DateTimeOffset.MinValue) : n.UpdatedAt)
+        .ToList();
+
+    private NoteItem? SelectedNote => _selectedNoteId.HasValue
+        ? _notes.FirstOrDefault(n => n.Id == _selectedNoteId.Value)
+        : null;
+
+    // MARK: - Window & Win32 Lifecycle
+
+    private void BuildWindowSkeleton()
+    {
+        _outerFrame.CornerRadius = new CornerRadius(18);
+        _outerFrame.BorderThickness = new Thickness(1.2);
+        _outerFrame.Margin = new Thickness(10);
+        _outerFrame.Effect = new DropShadowEffect
+        {
+            BlurRadius = 22,
+            ShadowDepth = 6,
+            Opacity = 0.20,
+            Color = MediaColor.FromRgb(38, 24, 48)
+        };
+
+        _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        Grid.SetRow(_toolbarHost, 0);
+        Grid.SetRow(_mainContentHost, 1);
+        Grid.SetRow(_quickLaunchHost, 2);
+        Grid.SetRow(_footerHost, 3);
+
+        _rootGrid.Children.Add(_toolbarHost);
+        _rootGrid.Children.Add(_mainContentHost);
+        _rootGrid.Children.Add(_quickLaunchHost);
+        _rootGrid.Children.Add(_footerHost);
+
+        _outerFrame.Child = _rootGrid;
+        Content = _outerFrame;
+
+        _toolbarHost.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount == 1) { try { DragMove(); } catch { } }
+        };
+    }
+
+    private void OnWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        _hwnd = new WindowInteropHelper(this).Handle;
+        AttachWndProcHook();
+        RegisterConfiguredHotKey();
+        Win32Interop.ApplyScreenCaptureProtection(_hwnd, _settings.HideFromScreenShare);
+        Win32Interop.ApplyRoundedCornersIfSupported(_hwnd);
+        _totpTickTimer.Start();
+        FocusSearchBox();
+    }
+
+    private bool _wndProcHooked;
+    private void AttachWndProcHook()
+    {
+        if (_wndProcHooked || _hwnd == IntPtr.Zero) return;
+        if (HwndSource.FromHwnd(_hwnd) is { } src)
+        {
+            src.AddHook(WndProc);
+            _wndProcHooked = true;
+        }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == Win32Interop.WmHotkey && wParam.ToInt32() == Win32Interop.HotkeyId && !_isRecordingHotKey)
+        {
+            TogglePanel();
+            handled = true;
+        }
+        return IntPtr.Zero;
+    }
+
+    private void RegisterConfiguredHotKey()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        Win32Interop.TryRegisterShortcut(_hwnd, _settings.SummonShortcut, out _hotKeyError);
+    }
+
+    private void ListenForExternalSummon()
+    {
+        Task.Run(() =>
+        {
+            while (true)
+            {
+                _summonEvent.WaitOne();
+                Dispatcher.Invoke(ShowSummonedPanel);
+            }
+        });
+    }
+
+    private void InitializeSystemTray()
+    {
+        _trayIcon = new Forms.NotifyIcon
+        {
+            Text = $"Nook ({_settings.SummonShortcut.DisplayString})",
+            Visible = true,
+            Icon = LoadEmbeddedAppIcon()
+        };
+
+        _trayIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button == Forms.MouseButtons.Left)
+            {
+                Dispatcher.Invoke(TogglePanel);
+            }
+        };
+
+        var menu = new Forms.ContextMenuStrip();
+        menu.Opening += (_, _) =>
+        {
+            menu.Items.Clear();
+            var header = new Forms.ToolStripMenuItem($"Nook v{AppSettings.AppVersion}") { Enabled = false };
+            menu.Items.Add(header);
+            menu.Items.Add(new Forms.ToolStripSeparator());
+
+            var toggleLabel = IsVisible
+                ? $"Hide Nook ({_settings.SummonShortcut.DisplayString})"
+                : $"Show Nook ({_settings.SummonShortcut.DisplayString})";
+            menu.Items.Add(toggleLabel, null, (_, _) => Dispatcher.Invoke(TogglePanel));
+            menu.Items.Add("New Note (Ctrl+N)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); CreateNewNote(); }));
+            menu.Items.Add("Smart Credential Import… (Ctrl+Shift+N)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); _overlay = OverlayMode.SmartImport; RebuildAll(); }));
+            menu.Items.Add("Preferences, Backups & CLI… (Ctrl+,)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); _overlay = OverlayMode.Settings; RebuildAll(); }));
+            if (!_isLocked)
+            {
+                menu.Items.Add("Lock Vault (Ctrl+L)", null, (_, _) => Dispatcher.Invoke(LockNow));
+            }
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add("Quit Nook", null, (_, _) => Dispatcher.Invoke(QuitApplication));
+        };
+        _trayIcon.ContextMenuStrip = menu;
+    }
+
+    private static System.Drawing.Icon LoadEmbeddedAppIcon()
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        var resName = asm.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith("Nook.ico", StringComparison.OrdinalIgnoreCase));
+        if (resName is not null)
+        {
+            using var stream = asm.GetManifestResourceStream(resName);
+            if (stream is not null) return new System.Drawing.Icon(stream);
+        }
+        return System.Drawing.SystemIcons.Shield;
+    }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                FlushSave();
+                LockNow();
+                HidePanel(restoreFocus: false);
+            });
+        }
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                FlushSave();
+                LockNow();
+                HidePanel(restoreFocus: false);
+            });
+        }
+    }
+
+    private void OnWindowDeactivated(object? sender, EventArgs e)
+    {
+        if (IsVisible &&
+            _settings.HideOnOutsideClick &&
+            !_isPinned &&
+            !_isRecordingHotKey &&
+            !_isPresentingDialog &&
+            _overlay is not OverlayMode.EndpointEditor and not OverlayMode.SecretLifecycle)
+        {
+            HidePanel(restoreFocus: false);
+        }
+    }
+
+    public void TogglePanel()
+    {
+        if (IsVisible) HidePanel(restoreFocus: true);
+        else ShowSummonedPanel();
+    }
+
+    public void ShowSummonedPanel()
+    {
+        var fg = Win32Interop.GetForegroundWindow();
+        if (fg != IntPtr.Zero && fg != _hwnd)
+        {
+            _previousForegroundHwnd = fg;
+        }
+
+        if (_lastHiddenAt.HasValue)
+        {
+            var timeout = (int)_settings.AutoLock;
+            if (timeout == 0 || (timeout > 0 && (DateTimeOffset.UtcNow - _lastHiddenAt.Value).TotalSeconds >= timeout))
+            {
+                LockNow();
+            }
+        }
+
+        if (!_isLocked)
+        {
+            LoadVaultIfNeeded();
+            if (SelectedNote is null) _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
+            _ = RefreshEndpointHealthAsync();
+        }
+
+        Win32Interop.ForceForegroundWindow(this);
+        _totpTickTimer.Start();
+        RebuildAll();
+        FocusSearchBox();
+    }
+
+    public void HidePanel(bool restoreFocus)
+    {
+        if (!IsVisible) return;
+        FlushSave();
+        _probeCts?.Cancel();
+        _revealedSecretIds.Clear();
+        _overlay = OverlayMode.None;
+        _isRecordingHotKey = false;
+        _lastHiddenAt = DateTimeOffset.UtcNow;
+
+        if (_settings.AutoLock == AutoLockDuration.Immediately)
+        {
+            LockNow();
+        }
+
+        Hide();
+        if (restoreFocus && _previousForegroundHwnd != IntPtr.Zero)
+        {
+            var target = _previousForegroundHwnd;
+            _previousForegroundHwnd = IntPtr.Zero;
+            Win32Interop.RestorePreviousWindow(target);
+        }
+    }
+
+    private void QuitApplication()
+    {
+        _idleLockTimer.Stop();
+        _totpTickTimer.Stop();
+        FlushSave();
+        if (_hwnd != IntPtr.Zero) Win32Interop.UnregisterHotKey(_hwnd, Win32Interop.HotkeyId);
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        if (_trayIcon is not null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+        }
+        _sessionKey?.Wipe();
+        if (_selectedKeyfileBytes is not null) CryptographicOperations.ZeroMemory(_selectedKeyfileBytes);
+        System.Windows.Application.Current.Shutdown();
+    }
+
+    // MARK: - Vault & Security Operations
+
+    private void LoadVaultIfNeeded()
+    {
+        if (_hasLoadedVault) return;
+        if (_protectionMode == VaultProtectionMode.Passphrase && _sessionKey is null)
+        {
+            _isLocked = true;
+            return;
+        }
+
+        try
+        {
+            var doc = _vaultStore.LoadOrInitialize();
+            var purged = doc.PurgeExpiredTrash(30);
+            _notes = doc.Notes;
+            _quickLaunchItems = doc.QuickLaunchItems;
+            _syncGuard.RecordKnownDiskState(_vaultStore.VaultPath);
+            _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
+            _hasLoadedVault = true;
+            CaptureSecretBaselines();
+            _vaultError = null;
+            _unlockError = null;
+            if (purged > 0) ScheduleSave();
+            NotifyExpiringTokensIfNeeded();
+            _ = RefreshEndpointHealthAsync();
+        }
+        catch (VaultStoreException ex) when (ex.Kind == VaultStoreErrorKind.RequiresMasterPassphrase)
+        {
+            _protectionMode = VaultProtectionMode.Passphrase;
+            _isLocked = true;
+        }
+        catch (Exception ex)
+        {
+            _vaultError = ex.Message;
+        }
+    }
+
+    private void NotifyExpiringTokensIfNeeded()
+    {
+        var report = VaultHealthAuditor.Audit(_notes, _sessionKey?.Header ?? _vaultStore.InspectCurrentHeader());
+        if (report.UrgentExpiry7DaysCount > 0 && _trayIcon is not null)
+        {
+            try
+            {
+                _trayIcon.ShowBalloonTip(
+                    4500,
+                    "Nook Security Alert",
+                    $"{report.UrgentExpiry7DaysCount} token(s) expired or expiring within 7 days. Open 🛡 Health to review.",
+                    Forms.ToolTipIcon.Warning);
+            }
+            catch { }
+        }
+    }
+
+    private void LockNow()
+    {
+        FlushSave();
+        _probeCts?.Cancel();
+        _endpointStatuses.Clear();
+        _revealedSecretIds.Clear();
+        _baselineSecretValues.Clear();
+        _notes.Clear();
+        _quickLaunchItems.Clear();
+        _liveTotpBindings.Clear();
+        InvalidateVaultCaches();
+        _selectedNoteId = null;
+        _searchQuery = string.Empty;
+        _sessionKey?.Wipe();
+        _sessionKey = null;
+        _hasLoadedVault = false;
+        _isLocked = true;
+        _overlay = OverlayMode.None;
+        RebuildAll();
+    }
+
+    private void UnlockLockedVault(string? passwordInput)
+    {
+        var cooldown = _rateLimiter.RemainingCooldownSeconds();
+        if (cooldown > 0)
+        {
+            _unlockError = $"Too many failed attempts. Try again in {cooldown}s.";
+            RebuildMainContent();
+            return;
+        }
+
+        try
+        {
+            if (_protectionMode == VaultProtectionMode.Passphrase)
+            {
+                if (string.IsNullOrEmpty(passwordInput)) return;
+                var unlocked = _vaultStore.UnlockWithPassphrase(passwordInput, _selectedKeyfileBytes ?? ReadOnlySpan<byte>.Empty);
+                _rateLimiter.RecordSuccess();
+                _sessionKey?.Dispose();
+                _sessionKey = unlocked.Session;
+                _notes = unlocked.Document.Notes;
+                _quickLaunchItems = unlocked.Document.QuickLaunchItems;
+                _syncGuard.RecordKnownDiskState(_vaultStore.VaultPath);
+                var conflict = _syncGuard.ScanAndMergeConflictCopies(_vaultStore, new VaultDocument { Notes = _notes, QuickLaunchItems = _quickLaunchItems }, _sessionKey);
+                if (conflict.DidMergeRemoteChanges)
+                {
+                    _notes = conflict.MergedDocument.Notes;
+                    _quickLaunchItems = conflict.MergedDocument.QuickLaunchItems;
+                    _smartBanner = $"🔄 Auto-merged {conflict.MergedConflictFiles.Count} cloud conflict copy(s)";
+                }
+                _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
+                _hasLoadedVault = true;
+                CaptureSecretBaselines();
+                NotifyExpiringTokensIfNeeded();
+            }
+            else
+            {
+                _hasLoadedVault = false;
+                LoadVaultIfNeeded();
+            }
+
+            _isLocked = false;
+            _lastHiddenAt = null;
+            _unlockError = null;
+            _ = RefreshEndpointHealthAsync();
+            RebuildAll();
+            FocusSearchBox();
+        }
+        catch (Exception ex)
+        {
+            var penalty = _rateLimiter.RecordFailure();
+            _unlockError = penalty > 0 ? $"{ex.Message} (locked {penalty}s)" : ex.Message;
+            RebuildMainContent();
+        }
+    }
+
+    private void CaptureSecretBaselines()
+    {
+        _baselineSecretValues.Clear();
+        _baselineNoteSnapshots.Clear();
+        foreach (var n in _notes)
+        {
+            _baselineNoteSnapshots[n.Id] = (n.Title, n.Body, n.Folder);
+            foreach (var s in n.Secrets.Where(s => !string.IsNullOrWhiteSpace(s.Value)))
+            {
+                _baselineSecretValues[s.Id] = s.Value;
+            }
+        }
+    }
+
+    private void CommitPendingRotations()
+    {
+        foreach (var note in _notes)
+        {
+            if (_baselineNoteSnapshots.TryGetValue(note.Id, out var snap) &&
+                (snap.Title != note.Title || snap.Body != note.Body))
+            {
+                if (!string.IsNullOrWhiteSpace(snap.Body) || (snap.Title != "New Note" && snap.Title != "Untitled Note" && snap.Title != note.Title))
+                {
+                    if (Math.Abs(snap.Body.Trim().Length - note.Body.Trim().Length) >= 4 || snap.Title != note.Title)
+                    {
+                        note.RecordRevision(snap.Title, snap.Body, snap.Folder);
+                    }
+                }
+            }
+            _baselineNoteSnapshots[note.Id] = (note.Title, note.Body, note.Folder);
+
+            foreach (var entry in note.Secrets)
+            {
+                var trimmed = entry.Value.Trim();
+                if (_baselineSecretValues.TryGetValue(entry.Id, out var prev) &&
+                    !string.IsNullOrWhiteSpace(prev) &&
+                    !string.IsNullOrEmpty(trimmed) &&
+                    prev != entry.Value)
+                {
+                    entry.RecordRotation(prev);
+                }
+                if (!string.IsNullOrEmpty(trimmed)) _baselineSecretValues[entry.Id] = entry.Value;
+                else _baselineSecretValues.Remove(entry.Id);
+            }
+        }
+    }
+
+    private void ScheduleSave()
+    {
+        if (!_hasLoadedVault) return;
+        _saveDebounceTimer.Stop();
+        _saveDebounceTimer.Start();
+    }
+
+    private void FlushSave()
+    {
+        _saveDebounceTimer.Stop();
+        if (!_hasLoadedVault) return;
+        CommitPendingRotations();
+        try
+        {
+            var merged = _syncGuard.SaveWithSyncMerge(_vaultStore, new VaultDocument { Notes = _notes, QuickLaunchItems = _quickLaunchItems }, _sessionKey);
+            if (merged.DidMergeRemoteChanges)
+            {
+                _notes = merged.MergedDocument.Notes;
+                _quickLaunchItems = merged.MergedDocument.QuickLaunchItems;
+                _smartBanner = $"🔄 Sync merged remote changes (+{merged.AddedNotes} new, ~{merged.UpdatedNotes} updated)";
+            }
+            _vaultError = null;
+        }
+        catch (Exception ex)
+        {
+            _vaultError = ex.Message;
+            RebuildFooter();
+        }
+    }
+
+    // MARK: - Keyboard Shortcuts & Quick-Paste
+
+    private void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (_isRecordingHotKey)
+        {
+            HandleHotKeyRecordingKeyDown(e);
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            if (_overlay != OverlayMode.None) { _overlay = OverlayMode.None; RebuildAll(); }
+            else if (!string.IsNullOrEmpty(_searchQuery)) { _searchQuery = string.Empty; RebuildAll(); FocusSearchBox(); }
+            else HidePanel(restoreFocus: true);
+            e.Handled = true;
+            return;
+        }
+
+        var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+
+        if (ctrl && !shift && e.Key == Key.F) { FocusSearchBox(); e.Handled = true; }
+        else if (ctrl && !shift && e.Key == Key.N) { _overlay = OverlayMode.None; CreateNewNote(); e.Handled = true; }
+        else if (ctrl && shift && e.Key == Key.N) { OpenSmartImport(directoryTab: false); e.Handled = true; }
+        else if (ctrl && shift && e.Key == Key.D) { OpenSmartImport(directoryTab: true); e.Handled = true; }
+        else if (ctrl && e.Key == Key.OemComma) { _overlay = _overlay == OverlayMode.Settings ? OverlayMode.None : OverlayMode.Settings; RebuildAll(); e.Handled = true; }
+        else if (ctrl && !shift && e.Key == Key.L) { LockNow(); e.Handled = true; }
+        else if (ctrl && shift && e.Key == Key.C) { CopyPrimarySecret(); e.Handled = true; }
+        else if (ctrl && shift && e.Key == Key.T) { CopyTotpSecret(); e.Handled = true; }
+        else if (ctrl && !shift && e.Key is >= Key.D1 and <= Key.D9)
+        {
+            var idx = (int)e.Key - (int)Key.D1;
+            if (!_isLocked && _overlay == OverlayMode.None && idx >= 0 && idx < _quickLaunchItems.Count)
+            {
+                OpenQuickLaunch(_quickLaunchItems[idx]);
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void PerformQuickPaste(bool keepOpen)
+    {
+        if (_isLocked) return;
+        var note = SelectedNote ?? FilteredNotes.FirstOrDefault();
+        if (note is null) return;
+
+        if (note.BestMatchingSecret(_searchQuery) is { } secret)
+        {
+            CopySecretEntry(secret);
+        }
+        else if (!string.IsNullOrWhiteSpace(note.Body))
+        {
+            _clipboard.CopySecret(note.Body.Trim(), note.Title, _settings.ClipboardClear);
+        }
+        else return;
+
+        if (_settings.QuickPasteAutoDismiss && !keepOpen)
+        {
+            _searchQuery = string.Empty;
+            HidePanel(restoreFocus: true);
+        }
+    }
+
+    private void CopySecretEntry(SecretEntry entry, bool forceRawSeed = false)
+    {
+        if (string.IsNullOrEmpty(entry.Value)) return;
+        var label = string.IsNullOrWhiteSpace(entry.Label) ? "Secret" : entry.Label;
+        if (!forceRawSeed && TotpGenerator.SnapshotFor(entry) is { } snap)
+        {
+            _clipboard.CopySecret(snap.Code, $"{label} 2FA code", _settings.ClipboardClear);
+            return;
+        }
+        _clipboard.CopySecret(entry.Value, label, _settings.ClipboardClear);
+    }
+
+    private void CopyPrimarySecret()
+    {
+        if (SelectedNote?.BestMatchingSecret(_searchQuery) is { } s) CopySecretEntry(s);
+    }
+
+    private void CopyTotpSecret()
+    {
+        if (SelectedNote?.Secrets.FirstOrDefault(s => TotpGenerator.ConfigurationFor(s) is not null) is { } totp)
+        {
+            CopySecretEntry(totp);
+        }
+    }
+
+    private void CreateNewNote(string? folder = null)
+    {
+        if (_isLocked) return;
+        var now = DateTimeOffset.UtcNow;
+        var note = new NoteItem
+        {
+            Title = "New Note",
+            Folder = folder,
+            Mode = NoteMode.Basic,
+            Category = NoteCategory.Note,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        _notes.Insert(0, note);
+        if (note.NormalizedFolder is { } f) _collapsedFolders.Remove(f);
+        _searchQuery = string.Empty;
+        _selectedNoteId = note.Id;
+        _revealedSecretIds.Clear();
+        ScheduleSave();
+        RebuildAll();
+    }
+
+    // MARK: - Quick Launch Health Probes
+
+    private async Task RefreshEndpointHealthAsync()
+    {
+        if (!_hasLoadedVault || _isLocked) return;
+        _probeCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _probeCts = cts;
+
+        var snapshot = _quickLaunchItems.ToList();
+        foreach (var item in snapshot) _endpointStatuses[item.Id] = EndpointHealthStatus.Checking();
+        RebuildQuickLaunchBar();
+
+        var tasks = snapshot.Select(async item =>
+        {
+            var st = await _prober.ProbeAsync(item, ct: cts.Token);
+            if (!cts.Token.IsCancellationRequested)
+            {
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    _endpointStatuses[item.Id] = st;
+                    RebuildQuickLaunchBar();
+                });
+            }
+        });
+        await Task.WhenAll(tasks);
+    }
+
+    private void OpenQuickLaunch(QuickLaunchItem item)
+    {
+        var uri = item.ResolvedUri;
+        if (uri is null)
+        {
+            _vaultError = $"Invalid IP or domain for '{item.Title}'.";
+            RebuildFooter();
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = uri.OriginalString, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _vaultError = ex.Message;
+            RebuildFooter();
+        }
+    }
+
+}
