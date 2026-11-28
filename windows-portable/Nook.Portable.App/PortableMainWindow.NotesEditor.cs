@@ -359,6 +359,7 @@ internal sealed partial class PortableMainWindow : Window
             if (_isReadOnly) return;
             if (note.IsTrashed)
             {
+                if (!_purgedNoteIds.Contains(note.Id)) _purgedNoteIds.Add(note.Id);
                 _notes.RemoveAll(x => x.Id == note.Id);
                 _smartBanner = $"Permanently deleted \"{note.Title}\"";
             }
@@ -385,7 +386,7 @@ internal sealed partial class PortableMainWindow : Window
             var tbDock = new DockPanel();
             var tbBtns = new StackPanel { Orientation = WpfOrientation.Horizontal };
             tbBtns.Children.Add(MakeBtn("Restore Note", p.AccentSoft, p.Accent, () => { if (_isReadOnly) return; note.DeletedAt = null; note.UpdatedAt = DateTimeOffset.UtcNow; FlushSave(); _smartBanner = $"Restored \"{note.Title}\""; RebuildAll(); }, !_isReadOnly));
-            tbBtns.Children.Add(MakeBtn("Delete Forever", p.IdleCard, PastelColor.FromHex(0xB82638), () => { if (_isReadOnly) return; _notes.RemoveAll(x => x.Id == note.Id); _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id; FlushSave(); RebuildAll(); }, !_isReadOnly));
+            tbBtns.Children.Add(MakeBtn("Delete Forever", p.IdleCard, PastelColor.FromHex(0xB82638), () => { if (_isReadOnly) return; if (!_purgedNoteIds.Contains(note.Id)) _purgedNoteIds.Add(note.Id); _notes.RemoveAll(x => x.Id == note.Id); _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id; FlushSave(); RebuildAll(); }, !_isReadOnly));
             DockPanel.SetDock(tbBtns, Dock.Right);
             tbDock.Children.Add(tbBtns);
             tbDock.Children.Add(new TextBlock { Text = "🗑 In Trash (auto-purged after 30 days)", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(PastelColor.FromHex(0x9E2030)), VerticalAlignment = VerticalAlignment.Center });
@@ -536,6 +537,10 @@ internal sealed partial class PortableMainWindow : Window
         if (_isReadOnly) return;
         var count = TrashedNotes.Count;
         if (count == 0) return;
+        foreach (var id in _notes.Where(n => n.IsTrashed).Select(n => n.Id))
+        {
+            if (!_purgedNoteIds.Contains(id)) _purgedNoteIds.Add(id);
+        }
         _notes.RemoveAll(n => n.IsTrashed);
         _isViewingTrash = false;
         _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;

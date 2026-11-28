@@ -10,8 +10,9 @@ public struct VaultSyncMergeReport: Equatable, Sendable {
     public let mergedConflictFiles: [String]
 }
 
-/// Detects external cloud-sync changes (Dropbox, OneDrive, iCloud, Syncthing) via SHA-256 revision
-/// tracking and automatically performs non-destructive timestamp-based merges instead of clobbering edits.
+/// Detects external changes. Timestamp merging is disabled: it cannot preserve concurrent
+/// edits, deletions, or cloud-provider conflict copies. A vault that cannot be authenticated
+/// is left untouched and pending edits are written to a separate encrypted file.
 public final class VaultSyncGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var lastKnownDigestHex: String?
@@ -35,85 +36,75 @@ public final class VaultSyncGuard: @unchecked Sendable {
     }
 
     public func hasExternalChange(at vaultURL: URL) -> Bool {
-        guard let current = Self.sha256Hex(of: vaultURL) else { return false }
+        let current = Self.sha256Hex(of: vaultURL)
         lock.lock()
         let known = lastKnownDigestHex
         lock.unlock()
-        guard let known else { return false }
-        return current != known
+        guard let current, let known else { return true }
+        return current.caseInsensitiveCompare(known) != .orderedSame
     }
 
-    /// Saves `document` safely; if `vault.nook` changed on disk since the last load/save, decrypts the
-    /// external file and merges changes non-destructively before writing.
     public func saveWithSyncMerge(
         store: VaultStore,
         document: VaultDocument,
         session: VaultSessionKey?
     ) throws -> VaultSyncMergeReport {
-        var finalDoc = document
-        var didMerge = false
-        var addedNotes = 0
-        var updatedNotes = 0
-        var addedEndpoints = 0
-
-        if hasExternalChange(at: store.vaultURL),
-           let diskBytes = try? Data(contentsOf: store.vaultURL),
-           let remoteDoc = try? store.decryptRaw(diskBytes, session: session) {
-            let merged = VaultStore.mergeBackup(current: document, imported: remoteDoc)
-            finalDoc = merged.document
-            didMerge = (merged.addedNotes > 0 || merged.updatedNotes > 0 || merged.addedEndpoints > 0)
-            addedNotes = merged.addedNotes
-            updatedNotes = merged.updatedNotes
-            addedEndpoints = merged.addedEndpoints
-        }
-
-        try store.save(finalDoc, session: session)
-        recordKnownDiskState(for: store.vaultURL)
-
-        return VaultSyncMergeReport(
-            mergedDocument: finalDoc,
-            didMergeRemoteChanges: didMerge,
-            addedNotes: addedNotes,
-            updatedNotes: updatedNotes,
-            addedEndpoints: addedEndpoints,
-            mergedConflictFiles: []
-        )
-    }
-
-    /// Reloads an externally modified `vault.nook` (e.g. from Dropbox/iCloud/OneDrive) and merges remote edits non-destructively.
-    public func pullExternalUpdatesIfChanged(
-        store: VaultStore,
-        current: VaultDocument,
-        session: VaultSessionKey?
-    ) -> VaultSyncMergeReport {
-        guard hasExternalChange(at: store.vaultURL),
-              let diskBytes = try? Data(contentsOf: store.vaultURL),
-              let remoteDoc = try? store.decryptRaw(diskBytes, session: session) else {
+        do {
+            if hasExternalChange(at: store.vaultURL) {
+                throw VaultStoreError.syncConflict(
+                    "Vault changed, is missing, or cannot be read. Automatic sync is disabled."
+                )
+            }
+            try store.save(document, session: session)
+            recordKnownDiskState(for: store.vaultURL)
             return VaultSyncMergeReport(
-                mergedDocument: current,
+                mergedDocument: document,
                 didMergeRemoteChanges: false,
                 addedNotes: 0,
                 updatedNotes: 0,
                 addedEndpoints: 0,
                 mergedConflictFiles: []
             )
+        } catch let error as VaultStoreError {
+            guard case .syncConflict(let message) = error else { throw error }
+            do {
+                let copy = try store.preservePendingConflict(document, session: session)
+                throw VaultStoreError.syncConflict(
+                    "\(message) Unsaved edits were encrypted to '\(copy)'. Keep both vault files and resolve the conflict manually."
+                )
+            } catch let preserve as VaultStoreError {
+                throw preserve
+            } catch {
+                throw VaultStoreError.syncConflict(
+                    "\(message) Could not write an encrypted copy of the pending edits; keep this session open and resolve the conflict manually. (\(error.localizedDescription))"
+                )
+            }
         }
+    }
 
-        let merged = VaultStore.mergeBackup(current: current, imported: remoteDoc)
-        recordKnownDiskState(for: store.vaultURL)
-        let changed = (merged.addedNotes > 0 || merged.updatedNotes > 0 || merged.addedEndpoints > 0)
+    /// Reports a changed or inaccessible primary without modifying the current document.
+    public func pullExternalUpdatesIfChanged(
+        store: VaultStore,
+        current: VaultDocument,
+        session: VaultSessionKey?
+    ) throws -> VaultSyncMergeReport {
+        if hasExternalChange(at: store.vaultURL) {
+            throw VaultStoreError.syncConflict(
+                "Vault changed, is missing, or cannot be read. Automatic merging is disabled; keep both versions and resolve the conflict manually."
+            )
+        }
+        try store.verifyExpectedRevision()
         return VaultSyncMergeReport(
-            mergedDocument: merged.document,
-            didMergeRemoteChanges: changed,
-            addedNotes: merged.addedNotes,
-            updatedNotes: merged.updatedNotes,
-            addedEndpoints: merged.addedEndpoints,
+            mergedDocument: current,
+            didMergeRemoteChanges: false,
+            addedNotes: 0,
+            updatedNotes: 0,
+            addedEndpoints: 0,
             mergedConflictFiles: []
         )
     }
 
-    /// Scans the vault directory for Dropbox/OneDrive/Syncthing conflict copies (e.g. `vault (conflicted copy).nook`,
-    /// `vault.sync-conflict-*.nook`), merges any decryptable ones into `current`, and archives absorbed files.
+    /// Reports conflict copies without decrypting, moving, replacing, or deleting them.
     public func scanAndMergeConflictCopies(
         store: VaultStore,
         current: VaultDocument,
@@ -121,63 +112,40 @@ public final class VaultSyncGuard: @unchecked Sendable {
     ) throws -> VaultSyncMergeReport {
         let fm = FileManager.default
         let dir = store.vaultURL.deletingLastPathComponent()
-        let primaryName = store.vaultURL.lastPathComponent.lowercased()
-        let stem = store.vaultURL.deletingPathExtension().lastPathComponent.lowercased()
-
-        guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else {
-            return VaultSyncMergeReport(
-                mergedDocument: current,
-                didMergeRemoteChanges: false,
-                addedNotes: 0,
-                updatedNotes: 0,
-                addedEndpoints: 0,
-                mergedConflictFiles: []
+        guard fm.fileExists(atPath: dir.path) else {
+            throw VaultStoreError.syncConflict(
+                "Vault directory is missing or inaccessible; conflict copies cannot be checked."
             )
         }
-
+        let primaryName = store.vaultURL.lastPathComponent
+        let stem = store.vaultURL.deletingPathExtension().lastPathComponent
+        let entries: [URL]
+        do {
+            entries = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [])
+        } catch {
+            throw VaultStoreError.syncConflict(
+                "Vault directory is missing or inaccessible; conflict copies cannot be checked. (\(error.localizedDescription))"
+            )
+        }
         let conflictFiles = entries.filter { url in
-            let lower = url.lastPathComponent.lowercased()
-            guard lower != primaryName, lower.hasSuffix(".nook") else { return false }
-            return lower.contains("conflict") || lower.hasPrefix("\(stem)-") || lower.hasPrefix("\(stem) (")
+            let name = url.lastPathComponent
+            guard name.caseInsensitiveCompare(primaryName) != .orderedSame, name.lowercased().hasSuffix(".nook") else { return false }
+            let lower = name.lowercased()
+            return lower.contains("conflict") || lower.hasPrefix(stem.lowercased() + "-") || lower.hasPrefix(stem.lowercased() + " (")
+        }.map(\.lastPathComponent)
+
+        if !conflictFiles.isEmpty {
+            throw VaultStoreError.syncConflict(
+                "Cloud conflict copies were found (\(conflictFiles.joined(separator: ", "))). They have not been merged or moved; resolve them manually."
+            )
         }
-
-        var working = current
-        var totalAdded = 0
-        var totalUpdated = 0
-        var totalEndpoints = 0
-        var absorbedNames: [String] = []
-
-        let archiveDir = dir.appendingPathComponent("merged-conflicts", isDirectory: true)
-        for fileURL in conflictFiles {
-            guard let bytes = try? Data(contentsOf: fileURL),
-                  let remoteDoc = try? store.decryptRaw(bytes, session: session) else {
-                continue
-            }
-            let summary = VaultStore.mergeBackup(current: working, imported: remoteDoc)
-            working = summary.document
-            totalAdded += summary.addedNotes
-            totalUpdated += summary.updatedNotes
-            totalEndpoints += summary.addedEndpoints
-            absorbedNames.append(fileURL.lastPathComponent)
-
-            try? fm.createDirectory(at: archiveDir, withIntermediateDirectories: true)
-            let dest = archiveDir.appendingPathComponent(fileURL.lastPathComponent)
-            try? fm.removeItem(at: dest)
-            try? fm.moveItem(at: fileURL, to: dest)
-        }
-
-        if !absorbedNames.isEmpty {
-            try store.save(working, session: session)
-            recordKnownDiskState(for: store.vaultURL)
-        }
-
         return VaultSyncMergeReport(
-            mergedDocument: working,
-            didMergeRemoteChanges: !absorbedNames.isEmpty,
-            addedNotes: totalAdded,
-            updatedNotes: totalUpdated,
-            addedEndpoints: totalEndpoints,
-            mergedConflictFiles: absorbedNames
+            mergedDocument: current,
+            didMergeRemoteChanges: false,
+            addedNotes: 0,
+            updatedNotes: 0,
+            addedEndpoints: 0,
+            mergedConflictFiles: []
         )
     }
 }

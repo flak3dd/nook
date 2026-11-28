@@ -14,7 +14,8 @@ let package = Package(
     targets: [
         .target(
             name: "NookCore",
-            dependencies: []
+            dependencies: [],
+            resources: [.copy("Resources/eff-large-wordlist.txt")]
         ),
         .executableTarget(
             name: "Nook",

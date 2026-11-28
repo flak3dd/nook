@@ -125,7 +125,6 @@ internal sealed partial class PortableMainWindow : Window
             var phrase = VaultStore.GenerateMemorablePassphrase();
             pw1.Password = phrase;
             pw2.Password = phrase;
-            _clipboard.CopySecret(phrase, "Suggested Master Passphrase", _settings.ClipboardClear);
         });
         DockPanel.SetDock(genPassBtn, Dock.Right);
         pwHeader.Children.Add(genPassBtn);

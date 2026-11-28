@@ -5,4 +5,9 @@
     <Nullable>enable</Nullable>
     <Version>1.1.0</Version>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\Sources\NookCore\Resources\eff-large-wordlist.txt">
+      <LogicalName>Nook.Core.eff-large-wordlist.txt</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
 </Project>

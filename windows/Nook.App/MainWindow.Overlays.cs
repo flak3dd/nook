@@ -1217,13 +1217,17 @@ internal sealed partial class MainWindow : Window
             {
                 _notes = imported.Notes;
                 _quickLaunchItems = imported.QuickLaunchItems;
+                _purgedNoteIds.Clear();
+                _purgedNoteIds.AddRange(imported.PurgedNoteIds);
                 _smartBanner = $"Restored {_notes.Count} notes";
             }
             else
             {
-                var merged = VaultStore.MergeBackup(new VaultDocument { Notes = _notes, QuickLaunchItems = _quickLaunchItems }, imported);
+                var merged = VaultStore.MergeBackup(CurrentVaultDocument(), imported);
                 _notes = merged.Document.Notes;
                 _quickLaunchItems = merged.Document.QuickLaunchItems;
+                _purgedNoteIds.Clear();
+                _purgedNoteIds.AddRange(merged.Document.PurgedNoteIds);
                 _smartBanner = $"Merged {merged.AddedNotes} new, {merged.UpdatedNotes} updated notes";
             }
             _selectedNoteId ??= FilteredNotes.FirstOrDefault()?.Id;

@@ -740,9 +740,23 @@ public sealed class VaultDocument
     [JsonPropertyName("quickLaunchItems")]
     public List<QuickLaunchItem> QuickLaunchItems { get; set; } = [];
 
+    /// <summary>Notes permanently deleted from this vault. Merges must not resurrect them.</summary>
+    [JsonPropertyName("purgedNoteIds")]
+    public List<Guid> PurgedNoteIds { get; set; } = [];
+
+    public void RecordPurge(IEnumerable<Guid> ids)
+    {
+        foreach (var id in ids)
+        {
+            if (!PurgedNoteIds.Contains(id)) PurgedNoteIds.Add(id);
+        }
+    }
+
     public int PurgeExpiredTrash(int retentionDays = 30, DateTimeOffset? now = null)
     {
         var cutoff = (now ?? DateTimeOffset.UtcNow).AddDays(-retentionDays);
-        return Notes.RemoveAll(n => n.DeletedAt.HasValue && n.DeletedAt.Value < cutoff);
+        var removed = Notes.Where(n => n.DeletedAt.HasValue && n.DeletedAt.Value < cutoff).Select(n => n.Id).ToList();
+        RecordPurge(removed);
+        return Notes.RemoveAll(n => removed.Contains(n.Id));
     }
 }

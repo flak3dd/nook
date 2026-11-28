@@ -73,6 +73,7 @@ internal sealed partial class PortableMainWindow : Window
     private bool _travelIncludeQuickLaunch;
     private List<NoteItem> _notes = [];
     private List<QuickLaunchItem> _quickLaunchItems = [];
+    private readonly List<Guid> _purgedNoteIds = [];
     private readonly Dictionary<Guid, EndpointHealthStatus> _endpointStatuses = [];
     private readonly Dictionary<Guid, (string Title, string Body, string? Folder)> _baselineNoteSnapshots = [];
     private readonly HashSet<Guid> _revealedSecretIds = [];
@@ -241,7 +242,10 @@ internal sealed partial class PortableMainWindow : Window
         {
             if (!_isLocked && !_needsFirstRunSetup && _hasLoadedVault && (int)_settings.AutoLock > 0)
             {
-                if (Win32Interop.GetSystemIdleTime().TotalSeconds >= (int)_settings.AutoLock)
+                var timeout = (int)_settings.AutoLock;
+                var hiddenDeadline = !IsVisible && _lastHiddenAt.HasValue &&
+                    (DateTimeOffset.UtcNow - _lastHiddenAt.Value).TotalSeconds >= timeout;
+                if (hiddenDeadline || Win32Interop.GetSystemIdleTime().TotalSeconds >= timeout)
                 {
                     HandleIdleAutoLock();
                 }
@@ -797,7 +801,7 @@ internal sealed partial class PortableMainWindow : Window
                         .SelectMany(n => n.Secrets)
                         .FirstOrDefault(s => string.Equals(s.Label.Trim(), req.Label, StringComparison.OrdinalIgnoreCase) || s.Label.Contains(req.Label, StringComparison.OrdinalIgnoreCase));
                     if (match is null) return PortableIpcResponse.Failure($"Secret '{req.Label}' not found in '{req.Target}'.");
-                    NotifyCliAccess($"get {req.Target}/{match.Label}");
+                    NotifyCliAccess("get");
                     return PortableIpcResponse.Success(new Dictionary<string, string> { ["label"] = match.Label, ["value"] = match.Value });
                 }
 
@@ -1139,6 +1143,8 @@ internal sealed partial class PortableMainWindow : Window
             _sessionKey?.Dispose();
             _sessionKey = unlocked.Session;
             _notes = unlocked.Document.Notes;
+            _purgedNoteIds.Clear();
+            _purgedNoteIds.AddRange(unlocked.Document.PurgedNoteIds);
             _quickLaunchItems = unlocked.Document.QuickLaunchItems;
             CaptureNoteBaselines();
             RecordPersistedDocument();
@@ -1214,7 +1220,12 @@ internal sealed partial class PortableMainWindow : Window
         }
     }
 
-    private VaultDocument CurrentDocument() => new() { Notes = _notes, QuickLaunchItems = _quickLaunchItems };
+    private VaultDocument CurrentDocument() => new()
+    {
+        Notes = _notes,
+        QuickLaunchItems = _quickLaunchItems,
+        PurgedNoteIds = _purgedNoteIds.ToList()
+    };
     private string CurrentDocumentDigest()
     {
         var serialized = JsonSerializer.SerializeToUtf8Bytes(CurrentDocument());

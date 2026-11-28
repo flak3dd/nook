@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Security
 
@@ -7,6 +8,8 @@ public enum VaultStoreError: Error, LocalizedError, Sendable {
     case missingVaultFile
     case invalidPassphraseHeader
     case weakBackupPassphrase
+    case syncConflict(String)
+    case missingMasterKey
 
     public var errorDescription: String? {
         switch self {
@@ -18,6 +21,10 @@ public enum VaultStoreError: Error, LocalizedError, Sendable {
             return "Encrypted file header is missing key derivation parameters."
         case .weakBackupPassphrase:
             return "Backup password must be at least 6 characters."
+        case .syncConflict(let message):
+            return message
+        case .missingMasterKey:
+            return "The device key for this vault is missing. A new key was not created, and the vault was not replaced."
         }
     }
 }
@@ -90,10 +97,13 @@ public final class VaultSessionKey: @unchecked Sendable {
 
 /// Reads and writes the encrypted `VaultDocument` at `~/Library/Application Support/Nook/vault.nook`
 /// (or an adjacent `NookData/vault.nook` when launched from a Universal Multi-OS USB drive).
-public final class VaultStore: Sendable {
+public final class VaultStore: @unchecked Sendable {
     public let vaultURL: URL
     private let keyStore: MasterKeyStore
     private let crypto: VaultCrypto
+    private let ioLock = NSLock()
+    /// Set only from bytes that were decrypted, or from ciphertext this store just wrote.
+    private var authenticatedDigest: String?
 
     public init(
         vaultURL: URL = VaultStore.defaultVaultURL(),
@@ -138,50 +148,42 @@ public final class VaultStore: Sendable {
         FileManager.default.fileExists(atPath: backupVaultURL.path)
     }
 
-    /// Verifies `vault.nook.bak` has a valid Nook envelope header and restores it over `vault.nook`,
-    /// preserving any damaged primary file as `vault.nook.corrupt` for safety.
+    /// Automatic restoration is disabled. A readable backup header does not prove it is newer
+    /// or authentic, and replacing the primary can destroy the only remaining copy.
     @discardableResult
     public func restoreFromBackup() throws -> Bool {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: backupVaultURL.path) else { return false }
-        let backupBytes = try Data(contentsOf: backupVaultURL)
-        _ = try crypto.inspectHeader(in: backupBytes) // Ensure backup itself has a valid header
-
-        if fm.fileExists(atPath: vaultURL.path) {
-            let corruptURL = URL(fileURLWithPath: vaultURL.path + ".corrupt")
-            try? fm.removeItem(at: corruptURL)
-            try? fm.copyItem(at: vaultURL, to: corruptURL)
-        }
-        try backupBytes.write(to: vaultURL, options: [.atomic])
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vaultURL.path)
-        return true
+        guard hasBackupVault else { return false }
+        throw VaultStoreError.syncConflict(
+            "Automatic backup restoration is disabled. Preserve the primary and backup and recover manually after authenticating the backup."
+        )
     }
 
-    /// Reads vault bytes from disk, automatically self-healing from `vault.nook.bak` if primary is truncated/corrupted.
+    /// Reads vault bytes from disk. A structurally invalid primary is copied to a new timestamped
+    /// quarantine file and left in place. The backup is never written over the primary.
     private func readValidatedVaultBytes() throws -> (bytes: Data, header: VaultEnvelopeHeader) {
-        let primaryBytes = try Data(contentsOf: vaultURL)
+        guard let primaryBytes = try readOptionalBytes(at: vaultURL) else {
+            throw VaultStoreError.missingVaultFile
+        }
         do {
             let header = try crypto.inspectHeader(in: primaryBytes)
             return (primaryBytes, header)
         } catch VaultCryptoError.invalidHeader {
-            if (try? restoreFromBackup()) == true {
-                let recovered = try Data(contentsOf: vaultURL)
-                let header = try crypto.inspectHeader(in: recovered)
-                return (recovered, header)
-            }
+            quarantineUnreadablePrimary()
             throw VaultCryptoError.invalidHeader
         }
     }
 
     /// Reads the authenticated header metadata from disk without decrypting notes.
     public func inspectCurrentHeader() throws -> VaultEnvelopeHeader? {
-        guard FileManager.default.fileExists(atPath: vaultURL.path) else {
-            if hasBackupVault, (try? restoreFromBackup()) == true {
-                return try readValidatedVaultBytes().header
-            }
-            return nil
+        if try readOptionalBytes(at: vaultURL) != nil {
+            return try readValidatedVaultBytes().header
         }
-        return try readValidatedVaultBytes().header
+        if hasBackupVault || hasRetainedRevision() {
+            throw VaultStoreError.syncConflict(
+                "Vault is missing but a backup or retained revision exists. No automatic restore was performed."
+            )
+        }
+        return nil
     }
 
     /// Inspects the existing vault header to determine whether a Master Password is required.
@@ -191,19 +193,21 @@ public final class VaultStore: Sendable {
 
     /// Loads or creates a device-bound Keychain-encrypted vault.
     public func loadOrInitialize() throws -> VaultDocument {
-        let fileManager = FileManager.default
-        if !fileManager.fileExists(atPath: vaultURL.path) {
-            if hasBackupVault, (try? restoreFromBackup()) == true {
-                // Recovered missing primary from rolling backup; proceed to normal load
-            } else {
-                let key = try keyStore.loadOrCreateKey()
-                let initial = VaultDocument(
-                    notes: Self.starterNotes(),
-                    quickLaunchItems: Self.starterQuickLaunchItems()
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        if try readOptionalBytes(at: vaultURL) == nil {
+            if authenticatedDigest != nil || hasBackupVault || hasRetainedRevision() {
+                throw VaultStoreError.syncConflict(
+                    "Vault is missing after it was opened, or a backup or retained revision exists. Nothing was initialized or restored."
                 )
-                try save(initial, using: key, header: VaultEnvelopeHeader(protection: .keychain))
-                return initial
             }
+            let key = try keyStore.loadOrCreateKey()
+            let initial = VaultDocument(
+                notes: Self.starterNotes(),
+                quickLaunchItems: Self.starterQuickLaunchItems()
+            )
+            try saveUnlocked(initial, using: key, header: VaultEnvelopeHeader(protection: .keychain))
+            return initial
         }
 
         let (ciphertext, header) = try readValidatedVaultBytes()
@@ -211,21 +215,13 @@ public final class VaultStore: Sendable {
             throw VaultStoreError.requiresMasterPassphrase
         }
 
-        let key = try keyStore.loadOrCreateKey()
-        let document: VaultDocument
-        do {
-            document = try crypto.decrypt(ciphertext, using: key)
-        } catch VaultCryptoError.corruptedCiphertext where hasBackupVault {
-            if (try? restoreFromBackup()) == true {
-                let recoveredBytes = try Data(contentsOf: vaultURL)
-                document = try crypto.decrypt(recoveredBytes, using: key)
-            } else {
-                throw VaultCryptoError.corruptedCiphertext
-            }
+        guard let key = try keyStore.loadExistingKey() else {
+            throw VaultStoreError.missingMasterKey
         }
-        // Transparently upgrade legacy NOOKv1 files to NOOKv2.
+        let document = try crypto.decrypt(ciphertext, using: key)
+        authenticatedDigest = VaultSyncGuard.sha256Hex(of: ciphertext)
         if header.version < 2 {
-            try save(document, using: key, header: VaultEnvelopeHeader(protection: .keychain))
+            try saveUnlocked(document, using: key, header: VaultEnvelopeHeader(protection: .keychain))
         }
         return document
     }
@@ -235,11 +231,8 @@ public final class VaultStore: Sendable {
         _ passphrase: String,
         keyfileData: Data? = nil
     ) throws -> (document: VaultDocument, session: VaultSessionKey) {
-        if !FileManager.default.fileExists(atPath: vaultURL.path) {
-            guard hasBackupVault, (try? restoreFromBackup()) == true else {
-                throw VaultStoreError.missingVaultFile
-            }
-        }
+        ioLock.lock()
+        defer { ioLock.unlock() }
         let (ciphertext, header) = try readValidatedVaultBytes()
         guard header.protection == .passphrase, header.salt != nil else {
             throw VaultStoreError.invalidPassphraseHeader
@@ -251,6 +244,7 @@ public final class VaultStore: Sendable {
             let document = try session.withSymmetricKey { key in
                 try crypto.decrypt(ciphertext, using: key)
             }
+            authenticatedDigest = VaultSyncGuard.sha256Hex(of: ciphertext)
             return (document, session)
         } catch {
             session.wipe()
@@ -265,7 +259,9 @@ public final class VaultStore: Sendable {
                 try crypto.decrypt(data, using: key)
             }
         }
-        let key = try keyStore.loadOrCreateKey()
+        guard let key = try keyStore.loadExistingKey() else {
+            throw VaultStoreError.missingMasterKey
+        }
         return try crypto.decrypt(data, using: key)
     }
 
@@ -319,8 +315,10 @@ public final class VaultStore: Sendable {
         let session = VaultSessionKey(keyBytes: derivedBytes, header: header)
         Argon2id.secureZeroBytes(&derivedBytes)
         do {
+            ioLock.lock()
+            defer { ioLock.unlock() }
             try session.withSymmetricKey { key in
-                try save(document, using: key, header: header)
+                try saveUnlocked(document, using: key, header: header)
             }
             try keyStore.deleteKey()
             return session
@@ -332,8 +330,10 @@ public final class VaultStore: Sendable {
 
     /// Re-encrypts the vault under a freshly generated macOS Keychain key (`WhenUnlockedThisDeviceOnly`).
     public func disablePassphraseProtection(document: VaultDocument) throws {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         let key = try keyStore.loadOrCreateKey()
-        try save(document, using: key, header: VaultEnvelopeHeader(protection: .keychain))
+        try saveUnlocked(document, using: key, header: VaultEnvelopeHeader(protection: .keychain))
     }
 
     /// Exports a portable, standalone encrypted `.nookbackup` payload (supports NOOKv3 Argon2id & NOOKv2 PBKDF2 + optional keyfile).
@@ -453,7 +453,8 @@ public final class VaultStore: Sendable {
         var addedNotes = 0
         var updatedNotes = 0
 
-        for incoming in imported.notes {
+        let purgedIDs = Set(current.purgedNoteIDs).union(imported.purgedNoteIDs)
+        for incoming in imported.notes where !purgedIDs.contains(incoming.id) {
             if let existingIdx = mergedNotes.firstIndex(where: { $0.id == incoming.id }) {
                 if incoming.updatedAt > mergedNotes[existingIdx].updatedAt {
                     mergedNotes[existingIdx] = incoming
@@ -462,6 +463,14 @@ public final class VaultStore: Sendable {
             } else {
                 mergedNotes.append(incoming)
                 addedNotes += 1
+            }
+        }
+        if !purgedIDs.isEmpty {
+            let before = mergedNotes.count
+            mergedNotes.removeAll { purgedIDs.contains($0.id) }
+            let removed = before - mergedNotes.count
+            if removed > 0, updatedNotes >= removed {
+                updatedNotes -= removed
             }
         }
 
@@ -479,7 +488,11 @@ public final class VaultStore: Sendable {
             }
         }
 
-        let merged = VaultDocument(notes: mergedNotes, quickLaunchItems: mergedEndpoints)
+        let merged = VaultDocument(
+            notes: mergedNotes,
+            quickLaunchItems: mergedEndpoints,
+            purgedNoteIDs: purgedIDs.sorted { $0.uuidString < $1.uuidString }
+        )
         return VaultBackupMergeSummary(
             document: merged,
             addedNotes: addedNotes,
@@ -553,49 +566,63 @@ public final class VaultStore: Sendable {
         return env
     }
 
-    /// Encrypts and writes the vault atomically with a rolling `.bak` snapshot and owner-only file permissions.
+    /// Encrypts and writes the vault only when the on-disk bytes still match the revision
+    /// this store authenticated. An existing `.bak` is never overwritten.
     public func save(_ document: VaultDocument, session: VaultSessionKey? = nil) throws {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         if let session {
             try session.withSymmetricKey { key in
-                try save(document, using: key, header: session.header)
+                let current = try requireExpectedRevision()
+                try authenticateCurrentForSave(current, key: key)
+                try saveUnlocked(document, using: key, header: session.header)
             }
             return
         }
-        if try currentProtectionMode() == .passphrase {
+        let current = try requireExpectedRevision()
+        if let current, (try? crypto.inspectHeader(in: current))?.protection == .passphrase {
             throw VaultStoreError.requiresMasterPassphrase
         }
-        let key = try keyStore.loadOrCreateKey()
-        try save(document, using: key, header: VaultEnvelopeHeader(protection: .keychain))
+        let key: SymmetricKey
+        if current == nil {
+            key = try keyStore.loadOrCreateKey()
+        } else if let existing = try keyStore.loadExistingKey() {
+            key = existing
+        } else {
+            throw VaultStoreError.missingMasterKey
+        }
+        try authenticateCurrentForSave(current, key: key)
+        try saveUnlocked(document, using: key, header: VaultEnvelopeHeader(protection: .keychain))
     }
 
-    private func save(
-        _ document: VaultDocument,
-        using key: SymmetricKey,
-        header: VaultEnvelopeHeader
-    ) throws {
-        let fileManager = FileManager.default
-        let directory = vaultURL.deletingLastPathComponent()
-        if !fileManager.fileExists(atPath: directory.path) {
-            try fileManager.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
+    /// Keeps an encrypted copy of unsaved edits beside the vault without touching the primary.
+    public func preservePendingConflict(_ document: VaultDocument, session: VaultSessionKey?) throws -> String {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard authenticatedDigest != nil else {
+            throw VaultStoreError.syncConflict("No authenticated vault revision is available for an encrypted copy of the pending edits.")
         }
-
-        let encrypted = try crypto.encrypt(document, using: key, header: header)
-
-        // Maintain crash-safe rolling backup of the previous valid encrypted vault before swapping
-        if fileManager.fileExists(atPath: vaultURL.path),
-           let existingBytes = try? Data(contentsOf: vaultURL),
-           !existingBytes.isEmpty,
-           (try? crypto.inspectHeader(in: existingBytes)) != nil {
-            try? existingBytes.write(to: backupVaultURL, options: [.atomic])
-            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupVaultURL.path)
+        let encrypted: Data
+        if let session {
+            encrypted = try session.withSymmetricKey { key in
+                try crypto.encrypt(document, using: key, header: session.header)
+            }
+        } else if let key = try keyStore.loadExistingKey() {
+            encrypted = try crypto.encrypt(document, using: key, header: VaultEnvelopeHeader(protection: .keychain))
+        } else {
+            throw VaultStoreError.missingMasterKey
         }
+        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let copyURL = vaultURL.deletingLastPathComponent()
+            .appendingPathComponent(vaultURL.deletingPathExtension().lastPathComponent + ".conflict-local-" + id + ".nook")
+        try writeNewFile(encrypted, to: copyURL)
+        return copyURL.path
+    }
 
-        try encrypted.write(to: vaultURL, options: [.atomic])
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vaultURL.path)
+    func verifyExpectedRevision() throws {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        _ = try requireExpectedRevision()
     }
 
     /// Generates a strong random secret string using the system CSPRNG.
@@ -624,36 +651,14 @@ public final class VaultStore: Sendable {
         return String(chars)
     }
 
-    /// Generates a memorable high-entropy Diceware-style passphrase (e.g. `matcha-cobalt-river-harbor-48`).
+    /// Generates a memorable passphrase from the EFF large wordlist (7,776 words).
+    /// The default of 6 words is about 77 bits. Fewer than 6 words is not offered.
     public static func generateMemorablePassphrase(
-        wordCount: Int = 4,
+        wordCount: Int = 6,
         separator: String = "-",
-        includeNumber: Bool = true
+        includeNumber: Bool = false
     ) -> String {
-        let words = [
-            "amber", "anchor", "apricot", "atlas", "aurora", "bamboo", "banyan", "basil",
-            "beacon", "berry", "birch", "blossom", "breeze", "canyon", "cedar", "celadon",
-            "cinder", "citrus", "clover", "cobalt", "comet", "coral", "cosmos", "cypress",
-            "dahlia", "dawn", "delta", "drizzle", "dune", "echo", "ember", "emerald",
-            "falcon", "fern", "fjord", "flint", "forest", "frost", "garden", "garnet",
-            "glacier", "grove", "harbor", "hazel", "horizon", "indigo", "iris", "island",
-            "ivory", "jade", "jasmine", "juniper", "kelp", "kestrel", "lagoon", "lantern",
-            "larch", "laurel", "lavender", "lemon", "lichen", "lilac", "lotus", "lunar",
-            "mango", "maple", "marigold", "matcha", "meadow", "meteor", "mist", "mochi",
-            "monarch", "moss", "nectar", "nebula", "nutmeg", "oasis", "obsidian", "olive",
-            "onyx", "opal", "orchid", "osprey", "otter", "papaya", "peach", "pebble",
-            "peony", "petal", "pine", "plum", "polaris", "poplar", "prism", "quartz",
-            "quince", "rain", "raven", "redwood", "reef", "ridge", "river", "robin",
-            "saffron", "sage", "sakura", "sandal", "sapphire", "sequoia", "sierra", "silk",
-            "silver", "solstice", "sorbet", "sparrow", "spruce", "starling", "summit", "sunbeam",
-            "thistle", "timber", "topaz", "tulip", "valley", "velvet", "verbena", "willow"
-        ]
-        var rng = SystemRandomNumberGenerator()
-        var picked = (0..<max(3, wordCount)).map { _ in words.randomElement(using: &rng)! }
-        if includeNumber {
-            picked.append(String(Int.random(in: 10...99, using: &rng)))
-        }
-        return picked.joined(separator: separator)
+        PassphraseGenerator.memorable(wordCount: wordCount, separator: separator, includeNumber: includeNumber)
     }
 
     /// Friendly starter cards shown on very first launch.
@@ -705,5 +710,169 @@ public final class VaultStore: Sendable {
             QuickLaunchItem(title: "Local Dev", address: "localhost:3000", kind: .web),
             QuickLaunchItem(title: "Router / NAS", address: "192.168.1.1", kind: .server)
         ]
+    }
+
+    private func readOptionalBytes(at url: URL) throws -> Data? {
+        let path = url.path
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            throw VaultStoreError.syncConflict(
+                "Vault file cannot be read: '\(path)'. Nothing was replaced. (\(error.localizedDescription))"
+            )
+        }
+    }
+
+    private func hasRetainedRevision() -> Bool {
+        let fm = FileManager.default
+        let dir = vaultURL.deletingLastPathComponent()
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return false }
+        let name = vaultURL.lastPathComponent
+        let stem = vaultURL.deletingPathExtension().lastPathComponent
+        return names.contains { file in
+            file.hasPrefix(name + ".revision-") ||
+                file.hasPrefix(name + ".pending-") ||
+                file.hasPrefix(name + ".corrupt") ||
+                file == name + ".restore.tmp" ||
+                (file.hasPrefix(stem + ".conflict-") && file.hasSuffix(".nook"))
+        }
+    }
+
+    /// Copies structurally invalid primary bytes to a new timestamped file. Never replaces
+    /// the primary and never overwrites an earlier quarantine of the same bytes.
+    private func quarantineUnreadablePrimary() {
+        guard let bytes = try? Data(contentsOf: vaultURL), !bytes.isEmpty else { return }
+        let digest = VaultSyncGuard.sha256Hex(of: bytes)
+        let fm = FileManager.default
+        let dir = vaultURL.deletingLastPathComponent()
+        let prefix = vaultURL.lastPathComponent + ".corrupt-"
+        if let names = try? fm.contentsOfDirectory(atPath: dir.path) {
+            for name in names where name.hasPrefix(prefix) {
+                let existingURL = dir.appendingPathComponent(name)
+                if let existing = try? Data(contentsOf: existingURL),
+                   VaultSyncGuard.sha256Hex(of: existing) == digest {
+                    return
+                }
+            }
+        }
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
+        let dest = URL(fileURLWithPath: vaultURL.path + ".corrupt-" + stamp)
+        try? bytes.write(to: dest, options: [.atomic])
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+    }
+
+    private func requireExpectedRevision(ignoreOwnNewRevision: Bool = false) throws -> Data? {
+        let current = try readOptionalBytes(at: vaultURL)
+        if authenticatedDigest == nil {
+            if current == nil && !hasBackupVault && (ignoreOwnNewRevision || !hasRetainedRevision()) {
+                return nil
+            }
+            throw VaultStoreError.syncConflict(
+                "Vault revision is not authenticated, or a backup exists. Nothing was replaced."
+            )
+        }
+        guard let current, VaultSyncGuard.sha256Hex(of: current) == authenticatedDigest else {
+            throw VaultStoreError.syncConflict(
+                "Vault changed or is missing since it was authenticated. Nothing was replaced."
+            )
+        }
+        return current
+    }
+
+    private func authenticateCurrentForSave(_ current: Data?, key: SymmetricKey) throws {
+        guard let current else { return }
+        do {
+            _ = try crypto.decrypt(current, using: key)
+        } catch {
+            throw VaultStoreError.syncConflict(
+                "The current vault cannot be authenticated with this session. Nothing was replaced."
+            )
+        }
+    }
+
+    /// Caller must hold `ioLock`.
+    private func saveUnlocked(
+        _ document: VaultDocument,
+        using key: SymmetricKey,
+        header: VaultEnvelopeHeader
+    ) throws {
+        let fm = FileManager.default
+        let directory = vaultURL.deletingLastPathComponent()
+        if !fm.fileExists(atPath: directory.path) {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        let lockHandle = try acquireWriteLock()
+        defer {
+            flock(lockHandle.fileDescriptor, LOCK_UN)
+            try? lockHandle.close()
+        }
+
+        let expected = try requireExpectedRevision()
+        let encrypted = try crypto.encrypt(document, using: key, header: header)
+        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let pendingURL = URL(fileURLWithPath: vaultURL.path + ".pending-" + id + ".tmp")
+        let revisionNewURL = URL(fileURLWithPath: vaultURL.path + ".revision-new-" + id)
+        try writeNewFile(encrypted, to: pendingURL)
+        try writeNewFile(encrypted, to: revisionNewURL)
+        _ = try requireExpectedRevision(ignoreOwnNewRevision: expected == nil)
+
+        if expected == nil {
+            do {
+                try fm.moveItem(at: pendingURL, to: vaultURL)
+            } catch {
+                throw VaultStoreError.syncConflict(
+                    "Vault creation conflicted; pending ciphertext remains at '\(pendingURL.path)'. (\(error.localizedDescription))"
+                )
+            }
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vaultURL.path)
+            authenticatedDigest = VaultSyncGuard.sha256Hex(of: encrypted)
+            return
+        }
+
+        let displacedName = vaultURL.lastPathComponent + ".revision-" + id
+        do {
+            _ = try fm.replaceItemAt(vaultURL, withItemAt: pendingURL, backupItemName: displacedName, options: [])
+        } catch {
+            throw VaultStoreError.syncConflict(
+                "Vault replacement failed. Preserve the primary and pending ciphertext '\(pendingURL.path)'. (\(error.localizedDescription))"
+            )
+        }
+        let displacedURL = directory.appendingPathComponent(displacedName)
+        let actualDisplaced = try readOptionalBytes(at: displacedURL)
+        if actualDisplaced == nil || VaultSyncGuard.sha256Hex(of: actualDisplaced!) != VaultSyncGuard.sha256Hex(of: expected!) {
+            throw VaultStoreError.syncConflict(
+                "Vault changed during replacement. Preserve '\(displacedURL.path)' and '\(vaultURL.path)' and resolve them manually."
+            )
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vaultURL.path)
+        authenticatedDigest = VaultSyncGuard.sha256Hex(of: encrypted)
+        if !fm.fileExists(atPath: backupVaultURL.path) {
+            try? fm.moveItem(at: displacedURL, to: backupVaultURL)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupVaultURL.path)
+        }
+    }
+
+    private func acquireWriteLock() throws -> FileHandle {
+        let url = URL(fileURLWithPath: vaultURL.path + ".write-lock")
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        let handle = try FileHandle(forUpdating: url)
+        if flock(handle.fileDescriptor, LOCK_EX | LOCK_NB) != 0 {
+            try? handle.close()
+            throw VaultStoreError.syncConflict("Could not acquire the vault write lock. No vault was replaced.")
+        }
+        return handle
+    }
+
+    private func writeNewFile(_ bytes: Data, to url: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            throw VaultStoreError.syncConflict("Refusing to overwrite '\(url.path)'.")
+        }
+        try bytes.write(to: url, options: [.atomic])
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
