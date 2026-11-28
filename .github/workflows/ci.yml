@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    name: Swift build and test
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: swift test
+      - name: Release build
+        run: swift build -c release
+      - name: Sign and notarize when secrets exist
+        env:
+          CODESIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          if [[ -z "${CODESIGN_IDENTITY}" ]]; then
+            echo "APPLE_SIGNING_IDENTITY is not set. Tests ran unsigned."
+            exit 0
+          fi
+          chmod +x scripts/build-app.sh scripts/notarize-macos.sh
+          ./scripts/build-app.sh
+
+  dotnet:
+    name: .NET build and test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Test desktop solution
+        run: dotnet test windows/Nook.Windows.sln -c Release --nologo
+      - name: Test portable solution
+        run: dotnet test windows-portable/Nook.Portable.sln -c Release --nologo
+      - name: Terminal safety
+        run: python windows/Nook.TerminalSafety.Tests/run_terminal_safety_tests.py
+      - name: Authenticode when a certificate secret exists
+        shell: pwsh
+        env:
+          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
+          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CODESIGN_PFX_BASE64)) {
+            Write-Host "WINDOWS_CODESIGN_PFX_BASE64 is not set. Tests ran unsigned."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "nook-codesign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CODESIGN_PFX_BASE64))
+          $env:WINDOWS_CODESIGN_PFX_PATH = $pfx
+          Get-ChildItem -Recurse -Include Nook.exe,nook-cli.exe,NookPortable.exe,nook-portable-cli.exe windows,windows-portable |
+            Where-Object { $_.FullName -match '\\bin\\Release\\' } |
+            ForEach-Object { ./scripts/sign-windows.ps1 -Path $_.FullName }
+          Remove-Item $pfx -Force
+
+  website:
+    name: Website build and check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check and build
+        working-directory: nook-website
+        run: node scripts/check.mjs

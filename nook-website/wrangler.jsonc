@@ -1,0 +1,8 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "nook-website",
+  "compatibility_date": "2026-11-22",
+  "assets": {
+    "directory": "./dist"
+  }
+}

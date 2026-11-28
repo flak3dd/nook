@@ -34,5 +34,12 @@ NookData/
 .env.*
 !.env.example
 
-# Separate nested git repository
-nook-website/
+# Website source is tracked. Build and local tooling stay ignored.
+nook-website/dist/
+nook-website/.wrangler/
+nook-website/.manus-webdev/
+
+# Recovered vault copies. Do not commit live vaults or quarantines.
+*.nook.bak
+*.nook.corrupt
+*.nook.corrupt-*

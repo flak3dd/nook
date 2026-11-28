@@ -100,8 +100,16 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 PLIST
 
 echo "==> Code-signing Nook.app & embedded nook-cli (identity: $CODESIGN_IDENTITY)..."
-codesign --force --sign "$CODESIGN_IDENTITY" "$MACOS_DIR/nook-cli"
-codesign --force --deep --sign "$CODESIGN_IDENTITY" "$APP_DIR"
+SIGN_ARGS=(--force --sign "$CODESIGN_IDENTITY")
+if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
+  # Hardened runtime is required for Developer ID notarisation. Ad-hoc "-" cannot use it usefully.
+  SIGN_ARGS+=(--options runtime --timestamp --entitlements "$ROOT_DIR/scripts/entitlements.plist")
+fi
+codesign "${SIGN_ARGS[@]}" "$MACOS_DIR/nook-cli"
+codesign "${SIGN_ARGS[@]}" "$APP_DIR"
+if [[ "$CODESIGN_IDENTITY" != "-" && -n "${APPLE_ID:-}" ]]; then
+  "$ROOT_DIR/scripts/notarize-macos.sh" "$APP_DIR"
+fi
 
 echo "==> Built: $APP_DIR (v1.1.0) + CLI: $BUILD_DIR/nook-cli"
 

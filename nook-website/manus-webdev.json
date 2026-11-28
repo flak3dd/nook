@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "projectId": "wdp_eaff21f237d101ef786d399a",
+  "description": "Pre-launch promotional site for the Nook macOS and Windows notes and encrypted vault app, with a fictional demo and pending purchase information.",
+  "managedGit": {
+    "baseCommit": "dc9f9d34e46fd4ba276bcd2cb8c8e943db298e59"
+  }
+}
