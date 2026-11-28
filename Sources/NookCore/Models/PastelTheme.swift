@@ -137,19 +137,19 @@ public enum PastelTheme: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .sakura:
             return PastelPalette(
-                windowBackground: PastelColor(hex: 0xFFF6F9, alpha: 0.94),
-                headerBackground: PastelColor(hex: 0xFFECF2, alpha: 0.85),
-                sidebarBackground: PastelColor(hex: 0xFFF1F5, alpha: 0.65),
-                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.72),
-                selectedCard: PastelColor(hex: 0xFDE2EC),
-                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.68),
-                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
-                border: PastelColor(hex: 0xF3C5D5),
-                primaryInk: PastelColor(hex: 0x24202E),
-                secondaryInk: PastelColor(hex: 0x615A70),
-                accent: PastelColor(hex: 0xC23B72),
-                accentSoft: PastelColor(hex: 0xFCE0EB),
-                swatch: PastelColor(hex: 0xFAD1E0)
+                windowBackground: PastelColor(hex: 0xFCF9FA, alpha: 0.96),
+                headerBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.92),
+                sidebarBackground: PastelColor(hex: 0xF8F1F4, alpha: 0.9),
+                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
+                selectedCard: PastelColor(hex: 0xF4E7ED),
+                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.9),
+                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.96),
+                border: PastelColor(hex: 0xDDD1D7),
+                primaryInk: PastelColor(hex: 0x28242B),
+                secondaryInk: PastelColor(hex: 0x625761),
+                accent: PastelColor(hex: 0x852E53),
+                accentSoft: PastelColor(hex: 0xF4E7ED),
+                swatch: PastelColor(hex: 0x852E53)
             )
         case .matcha:
             return PastelPalette(
@@ -217,19 +217,19 @@ public enum PastelTheme: String, Codable, CaseIterable, Identifiable, Sendable {
             )
         case .midnightSakura:
             return PastelPalette(
-                windowBackground: PastelColor(hex: 0x1D1621, alpha: 0.96),
-                headerBackground: PastelColor(hex: 0x261D2B, alpha: 0.92),
-                sidebarBackground: PastelColor(hex: 0x221A27, alpha: 0.85),
-                editorBackground: PastelColor(hex: 0x1A141E, alpha: 0.92),
-                selectedCard: PastelColor(hex: 0x3D2638),
-                idleCard: PastelColor(hex: 0x2B2131, alpha: 0.88),
-                secretRowBackground: PastelColor(hex: 0x261D2C, alpha: 0.96),
-                border: PastelColor(hex: 0x54384E),
-                primaryInk: PastelColor(hex: 0xF7ECF0),
-                secondaryInk: PastelColor(hex: 0xBFA9B5),
-                accent: PastelColor(hex: 0xF48FB1),
-                accentSoft: PastelColor(hex: 0x452437),
-                swatch: PastelColor(hex: 0xC25982),
+                windowBackground: PastelColor(hex: 0x19151B, alpha: 0.96),
+                headerBackground: PastelColor(hex: 0x241D25, alpha: 0.94),
+                sidebarBackground: PastelColor(hex: 0x201A21, alpha: 0.94),
+                editorBackground: PastelColor(hex: 0x241D25, alpha: 0.94),
+                selectedCard: PastelColor(hex: 0x5A2940),
+                idleCard: PastelColor(hex: 0x30252F, alpha: 0.9),
+                secretRowBackground: PastelColor(hex: 0x30252F, alpha: 0.96),
+                border: PastelColor(hex: 0x705965),
+                primaryInk: PastelColor(hex: 0xF6EEF2),
+                secondaryInk: PastelColor(hex: 0xD0C1CB),
+                accent: PastelColor(hex: 0xF3A7C6),
+                accentSoft: PastelColor(hex: 0x5A2940),
+                swatch: PastelColor(hex: 0xF3A7C6),
                 isDark: true
             )
         case .espressoMatcha:

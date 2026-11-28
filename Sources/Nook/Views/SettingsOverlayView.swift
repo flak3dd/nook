@@ -17,6 +17,16 @@ struct SettingsOverlayView: View {
     @State private var backupFeedbackIsError = false
     @State private var selectedTravelFolders: Set<String> = []
     @State private var travelIncludeQuickLaunch = false
+    @State private var settingsGroup: SettingsGroup = .general
+
+    private enum SettingsGroup: String, CaseIterable, Identifiable {
+        case general = "General"
+        case appearance = "Appearance"
+        case security = "Security"
+        case backup = "Backup & Recovery"
+        case advanced = "Advanced"
+        var id: String { rawValue }
+    }
 
     private var palette: PastelPalette {
         viewModel.palette
@@ -62,10 +72,23 @@ struct SettingsOverlayView: View {
             Divider()
                 .overlay(Color(pastel: palette.border).opacity(0.65))
 
+            Picker("Settings section", selection: $settingsGroup) {
+                ForEach(SettingsGroup.allCases) { group in
+                    Text(group.rawValue).tag(group)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
+            .accessibilityLabel("Settings section")
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if settingsGroup == .general {
                     HotKeyRecorderView(viewModel: viewModel)
 
+                    }
+                    if settingsGroup == .appearance {
                     // Pastel Theme Picker (Light + Dark Pastels + System Auto-Switch)
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
@@ -97,7 +120,9 @@ struct SettingsOverlayView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(Color(pastel: palette.border).opacity(0.75), lineWidth: 1)
                     )
+                    }
 
+                    if settingsGroup == .security {
                     // Behavior & Security Options
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Behavior & Security")
@@ -239,9 +264,20 @@ struct SettingsOverlayView: View {
 
                     // Disk Encryption & Theft Protection Card
                     encryptionCard
+                    Text("Backup: \(viewModel.settings.backupVerification.label)")
+                        .font(.nook(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(pastel: palette.primaryInk))
+                        .accessibilityLabel("Backup status \(viewModel.settings.backupVerification.label)")
+                    Button("I completed a restore test into a separate vault") {
+                        viewModel.updateSettings { $0.backupVerification = .restoreTested }
+                    }
+                    .nookControl("Mark backup restore-tested", hint: "Only after you restored the backup somewhere other than this vault")
+                    }
 
+                    if settingsGroup == .backup || settingsGroup == .advanced {
                     // Zero-Disk CLI & Encrypted Backup Card
                     cliAndBackupCard
+                    }
 
                     Text("Encrypted locally with AES-256-GCM (NOOKv3 Argon2id) · Auto-detects adjacent ./NookData/vault.nook on USB")
                         .font(.system(size: 11))

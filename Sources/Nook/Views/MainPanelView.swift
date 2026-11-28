@@ -16,6 +16,7 @@ struct MainPanelView: View {
     @State private var newPalletTheme: PastelTheme? = nil
     @State private var isRenamingPallet = false
     @State private var renamePalletDraft = ""
+    @State private var navigationRevealed = false
 
     private enum ActiveSurface: Equatable {
         case locked, settings, smartImport, securityHealth, workspace
@@ -565,21 +566,40 @@ struct MainPanelView: View {
                 SecurityHealthOverlayView(viewModel: viewModel)
                     .transition(surfaceTransition)
             case .workspace:
-                HStack(spacing: 0) {
-                    SidebarView(viewModel: viewModel)
-                        .frame(width: 228)
-
-                    Divider()
-                        .overlay(Color(pastel: palette.border).opacity(0.6))
-
-                    if let note = viewModel.selectedNote {
-                        NoteEditorView(
-                            viewModel: viewModel,
-                            note: note,
-                            titleFocus: $isTitleFocused
-                        )
-                    } else {
-                        emptyEditorState
+                GeometryReader { geo in
+                    let layout = WorkspaceColumnLayout.forWidth(geo.size.width)
+                    HStack(spacing: 0) {
+                        if layout == .threeColumn || (layout == .listAndDetail && navigationRevealed) {
+                            VaultNavigationRail(viewModel: viewModel)
+                                .frame(width: 168)
+                            Divider().overlay(Color(pastel: palette.border).opacity(0.6))
+                        }
+                        if layout != .singlePane || !viewModel.narrowShowsDetail {
+                            VaultItemList(viewModel: viewModel)
+                                .frame(width: layout == .singlePane ? nil : 240)
+                                .frame(maxWidth: layout == .singlePane ? .infinity : nil)
+                        }
+                        if layout != .singlePane || viewModel.narrowShowsDetail {
+                            if layout != .singlePane {
+                                Divider().overlay(Color(pastel: palette.border).opacity(0.6))
+                            }
+                            VStack(spacing: 0) {
+                                if layout == .singlePane {
+                                    Button("Back to results") { viewModel.narrowShowsDetail = false }
+                                        .nookControl("Back to results", hint: "Returns to the item list")
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                } else if layout == .listAndDetail {
+                                    Button(navigationRevealed ? "Hide sections" : "Sections") {
+                                        navigationRevealed.toggle()
+                                    }
+                                    .nookControl(navigationRevealed ? "Hide sections" : "Show sections", hint: "Shows or hides vault navigation")
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                detailColumn
+                            }
+                        }
                     }
                 }
                 .transition(surfaceTransition)
@@ -607,6 +627,15 @@ struct MainPanelView: View {
         .background(Color(pastel: palette.editorBackground))
     }
 
+    @ViewBuilder
+    private var detailColumn: some View {
+        if let note = viewModel.selectedNote {
+            NoteEditorView(viewModel: viewModel, note: note, titleFocus: $isTitleFocused)
+        } else {
+            emptyEditorState
+        }
+    }
+
     private var footerStatusBar: some View {
         let bannerTransition: AnyTransition = reduceMotion
             ? .opacity
@@ -616,6 +645,21 @@ struct MainPanelView: View {
             )
 
         return HStack(spacing: 8) {
+            Text(viewModel.savePhase.label)
+                .font(.nook(size: 12, weight: .semibold))
+                .foregroundStyle(Color(pastel: palette.primaryInk))
+                .accessibilityLabel("Save status \(viewModel.savePhase.label)")
+            if let detail = viewModel.savePhase.detail {
+                Text(detail)
+                    .font(.nook(size: 11))
+                    .foregroundStyle(Color(pastel: palette.secondaryInk))
+                    .lineLimit(1)
+            }
+            Text(viewModel.isLocked ? "Locked" : "Vault unlocked")
+                .font(.nook(size: 11))
+                .foregroundStyle(Color(pastel: palette.secondaryInk))
+                .accessibilityLabel(viewModel.isLocked ? "Vault is locked" : "Vault is unlocked")
+            Spacer(minLength: 8)
             Group {
                 if let error = viewModel.vaultError {
                     Label(error, systemImage: "exclamationmark.triangle.fill")

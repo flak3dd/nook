@@ -2,7 +2,7 @@
 
 **Design proposal · 22 November 2026**  
 **Scope:** macOS, Windows desktop and Windows Portable.  
-**Status:** Visual concepts and an implementation specification; **not implemented in the application**. Mockup content is fictional. The concepts illustrate layout and visual direction rather than verified behavior or exact production copy.
+**Status:** The macOS shell now follows the three-zone layout, semantic Sakura tokens, grouped settings, unlock copy, save-status footer and backup labels. Windows and Portable have accessible button names and the shared backup-status field. Mockup content is still fictional. Full Windows visual parity, a real restore-test harness, and a usability study are not done.
 
 Nook should feel like a calm, private workspace that is fast to summon and easy to trust. Keep the existing folded-note-and-keyhole identity and pastel themes, but reduce visual noise, increase the size and contrast of controls, and make the state of the vault unmistakable. The most common task—find an item and copy the right value—should take precedence over advanced tools.
 
