@@ -569,7 +569,10 @@ internal sealed partial class MainWindow : Window
     {
         var btn = MakePillButton(label, bg, fg, onClick);
         btn.IsEnabled = enabled;
+        btn.MinHeight = 32;
+        btn.MinWidth = 32;
         if (tooltip is not null) btn.ToolTip = tooltip;
+        System.Windows.Automation.AutomationProperties.SetName(btn, string.IsNullOrWhiteSpace(tooltip) ? label : tooltip);
         return btn;
     }
 

@@ -157,11 +157,14 @@ internal static class SharedVaultUiBuilders
             IsEnabled = enabled,
             Opacity = enabled ? 1.0 : 0.52,
             ToolTip = tooltip,
+            MinHeight = 32,
+            MinWidth = 32,
             Cursor = WpfCursors.Hand,
             Template = template,
             RenderTransformOrigin = new System.Windows.Point(0.5, 0.5),
             RenderTransform = scale
         };
+        System.Windows.Automation.AutomationProperties.SetName(btn, string.IsNullOrWhiteSpace(tooltip) ? label : tooltip);
 
         void AnimateButton(MediaColor targetBg, MediaColor targetBorder, double targetScale, int durationMs)
         {
