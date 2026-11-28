@@ -87,6 +87,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var quickPasteAutoDismiss: Bool
     public var vaultProfiles: [VaultProfile]
     public var activeProfileID: UUID?
+    /// Honest backup state. A successful export is not a restore test.
+    public var backupVerification: BackupVerificationState
 
     enum CodingKeys: String, CodingKey {
         case theme
@@ -100,6 +102,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case quickPasteAutoDismiss
         case vaultProfiles
         case activeProfileID
+        case backupVerification
     }
 
     public init(
@@ -113,7 +116,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hideFromScreenShare: Bool = true,
         quickPasteAutoDismiss: Bool = true,
         vaultProfiles: [VaultProfile] = [.defaultPrimary],
-        activeProfileID: UUID? = VaultProfile.defaultPrimaryID
+        activeProfileID: UUID? = VaultProfile.defaultPrimaryID,
+        backupVerification: BackupVerificationState = .notCreated
     ) {
         self.theme = theme
         self.followSystemAppearance = followSystemAppearance
@@ -126,6 +130,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.quickPasteAutoDismiss = quickPasteAutoDismiss
         self.vaultProfiles = vaultProfiles.isEmpty ? [.defaultPrimary] : vaultProfiles
         self.activeProfileID = activeProfileID ?? self.vaultProfiles.first?.id
+        self.backupVerification = backupVerification
     }
 
     public init(from decoder: Decoder) throws {
@@ -147,6 +152,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         } else {
             activeProfileID = vaultProfiles.first?.id
         }
+        backupVerification = try container.decodeIfPresent(BackupVerificationState.self, forKey: .backupVerification) ?? .unknown
     }
 
     /// Currently active Nook Pallet profile.

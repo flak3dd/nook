@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="auroraBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE0EC"/>
+      <stop offset="52%" stop-color="#EFE5FF"/>
+      <stop offset="100%" stop-color="#D9EEFF"/>
+    </linearGradient>
+    <radialGradient id="warmGlow" cx="25%" cy="20%" r="55%">
+      <stop offset="0%" stop-color="#FFF9DC" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FFF9DC" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="paperGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#FFF6FA"/>
+    </linearGradient>
+    <linearGradient id="pocketGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#E86199"/>
+      <stop offset="100%" stop-color="#AB3880"/>
+    </linearGradient>
+    <filter id="squircleShadow" x="-10%" y="-8%" width="120%" height="122%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#3D2447" flood-opacity="0.18"/>
+    </filter>
+    <filter id="cardShadow" x="-12%" y="-10%" width="124%" height="126%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#3D2447" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+
+  <!-- macOS Squircle Base -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#auroraBg)" filter="url(#squircleShadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#warmGlow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="none" stroke="#E8B8D6" stroke-width="10"/>
+  <rect x="107" y="107" width="810" height="810" rx="178" fill="none" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="5"/>
+
+  <!-- Tilted Pastel Matcha Folder Tab Behind -->
+  <g transform="rotate(-7.5 512 512)">
+    <rect x="265" y="242" width="445" height="478" rx="62" fill="#D4F5E3" stroke="#A6E0C2" stroke-width="7"/>
+  </g>
+
+  <!-- Main Folded Porcelain Note Card -->
+  <g filter="url(#cardShadow)">
+    <path d="M 343 236 L 631 236 L 742 347 L 742 718 Q 742 780 680 780 L 343 780 Q 281 780 281 718 L 281 298 Q 281 236 343 236 Z"
+          fill="url(#paperGrad)" stroke="#EBD1E0" stroke-width="5"/>
+    <!-- Dog-ear Flap -->
+    <path d="M 631 236 L 742 347 L 657 347 Q 631 347 631 321 Z" fill="#FAD1E3"/>
+  </g>
+
+  <!-- Note Header Pill & Secret Dots -->
+  <rect x="350" y="330" width="204" height="34" rx="17" fill="#D94B82" fill-opacity="0.65"/>
+  <circle cx="366" cy="404" r="15" fill="#4DBB87"/>
+  <circle cx="416" cy="404" r="15" fill="#997BE6"/>
+  <circle cx="466" cy="404" r="15" fill="#F2B547"/>
+
+  <!-- Lower Sculpted Velvet Nook Pocket -->
+  <g filter="url(#cardShadow)">
+    <path d="M 256 498 Q 512 588 768 498 L 768 718 Q 768 796 690 796 L 334 796 Q 256 796 256 718 Z"
+          fill="url(#pocketGrad)"/>
+    <path d="M 278 505 Q 512 590 746 505" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="8" stroke-linecap="round"/>
+  </g>
+
+  <!-- Centerpiece Keyhole Medallion -->
+  <circle cx="512" cy="656" r="89" fill="#FFF9FC"/>
+  <circle cx="512" cy="640" r="30" fill="#38264A"/>
+  <path d="M 495 649 L 529 649 L 538 702 L 486 702 Z" fill="#38264A"/>
+</svg>

@@ -729,19 +729,23 @@ public struct VaultDocument: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var notes: [NoteItem]
     public var quickLaunchItems: [QuickLaunchItem]
+    /// Identifiers of notes that were permanently deleted. Merges must not bring them back.
+    public var purgedNoteIDs: [UUID]
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, notes, quickLaunchItems
+        case schemaVersion, notes, quickLaunchItems, purgedNoteIDs
     }
 
     public init(
         schemaVersion: Int = Self.currentSchemaVersion,
         notes: [NoteItem] = [],
-        quickLaunchItems: [QuickLaunchItem] = []
+        quickLaunchItems: [QuickLaunchItem] = [],
+        purgedNoteIDs: [UUID] = []
     ) {
         self.schemaVersion = schemaVersion
         self.notes = notes
         self.quickLaunchItems = quickLaunchItems
+        self.purgedNoteIDs = purgedNoteIDs
     }
 
     public init(from decoder: Decoder) throws {
@@ -749,17 +753,37 @@ public struct VaultDocument: Codable, Equatable, Sendable {
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         notes = try container.decode([NoteItem].self, forKey: .notes)
         quickLaunchItems = try container.decodeIfPresent([QuickLaunchItem].self, forKey: .quickLaunchItems) ?? []
+        purgedNoteIDs = try container.decodeIfPresent([UUID].self, forKey: .purgedNoteIDs) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(notes, forKey: .notes)
+        try container.encode(quickLaunchItems, forKey: .quickLaunchItems)
+        if !purgedNoteIDs.isEmpty {
+            try container.encode(purgedNoteIDs, forKey: .purgedNoteIDs)
+        }
+    }
+
+    /// Records a permanent deletion so a later merge cannot resurrect the note.
+    public mutating func recordPurge(_ ids: some Sequence<UUID>) {
+        for id in ids where !purgedNoteIDs.contains(id) {
+            purgedNoteIDs.append(id)
+        }
     }
 
     /// Permanently removes trashed notes older than `retentionDays` (default 30 days).
     @discardableResult
     public mutating func purgeExpiredTrash(retentionDays: Int = 30, now: Date = Date()) -> Int {
         let cutoff = now.addingTimeInterval(-Double(retentionDays) * 86_400)
-        let before = notes.count
+        var removed: [UUID] = []
         notes.removeAll { note in
-            guard let deletedAt = note.deletedAt else { return false }
-            return deletedAt < cutoff
+            guard let deletedAt = note.deletedAt, deletedAt < cutoff else { return false }
+            removed.append(note.id)
+            return true
         }
-        return before - notes.count
+        recordPurge(removed)
+        return removed.count
     }
 }

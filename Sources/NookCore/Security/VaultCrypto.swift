@@ -33,6 +33,8 @@ public struct VaultEnvelopeHeader: Codable, Equatable, Sendable {
     public let requiresKeyfile: Bool?
     /// Optional pre-encryption payload compression (`"deflate"` = raw RFC 1951 DEFLATE; `nil` = uncompressed JSON).
     public let compression: String?
+    /// True when the header named a KDF this build does not implement. Never treated as PBKDF2.
+    public let hasUnsupportedKDF: Bool
 
     public init(
         version: Int = 2,
@@ -44,7 +46,8 @@ public struct VaultEnvelopeHeader: Codable, Equatable, Sendable {
         timeCost: Int? = nil,
         parallelism: Int? = nil,
         requiresKeyfile: Bool? = nil,
-        compression: String? = nil
+        compression: String? = nil,
+        hasUnsupportedKDF: Bool = false
     ) {
         self.version = version
         self.protection = protection
@@ -56,6 +59,7 @@ public struct VaultEnvelopeHeader: Codable, Equatable, Sendable {
         self.parallelism = parallelism
         self.requiresKeyfile = requiresKeyfile
         self.compression = compression
+        self.hasUnsupportedKDF = hasUnsupportedKDF
     }
 
     public func withCompression(_ algorithm: String?) -> VaultEnvelopeHeader {
@@ -69,8 +73,63 @@ public struct VaultEnvelopeHeader: Codable, Equatable, Sendable {
             timeCost: timeCost,
             parallelism: parallelism,
             requiresKeyfile: requiresKeyfile,
-            compression: algorithm
+            compression: algorithm,
+            hasUnsupportedKDF: hasUnsupportedKDF
         )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, protection, kdf, salt, iterations, memoryKiB, timeCost, parallelism, requiresKeyfile, compression
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 2
+        protection = try container.decode(VaultProtectionMode.self, forKey: .protection)
+        salt = try container.decodeIfPresent(Data.self, forKey: .salt)
+        iterations = try container.decodeIfPresent(Int.self, forKey: .iterations)
+        memoryKiB = try container.decodeIfPresent(Int.self, forKey: .memoryKiB)
+        timeCost = try container.decodeIfPresent(Int.self, forKey: .timeCost)
+        parallelism = try container.decodeIfPresent(Int.self, forKey: .parallelism)
+        requiresKeyfile = try container.decodeIfPresent(Bool.self, forKey: .requiresKeyfile)
+        compression = try container.decodeIfPresent(String.self, forKey: .compression)
+        if container.contains(.kdf) {
+            if let known = try? container.decode(VaultKDFAlgorithm.self, forKey: .kdf) {
+                kdf = known
+                hasUnsupportedKDF = false
+            } else {
+                struct DiscardKDF: Decodable {
+                    init(from decoder: Decoder) throws {
+                        let single = try decoder.singleValueContainer()
+                        if (try? single.decode(String.self)) != nil { return }
+                        if (try? single.decode(Int.self)) != nil { return }
+                        if (try? single.decode(Double.self)) != nil { return }
+                        if (try? single.decode(Bool.self)) != nil { return }
+                        throw DecodingError.dataCorruptedError(in: single, debugDescription: "unrepresentable header field")
+                    }
+                }
+                _ = try container.decode(DiscardKDF.self, forKey: .kdf)
+                kdf = nil
+                hasUnsupportedKDF = true
+            }
+        } else {
+            kdf = nil
+            hasUnsupportedKDF = false
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(protection, forKey: .protection)
+        try container.encodeIfPresent(kdf, forKey: .kdf)
+        try container.encodeIfPresent(salt, forKey: .salt)
+        try container.encodeIfPresent(iterations, forKey: .iterations)
+        try container.encodeIfPresent(memoryKiB, forKey: .memoryKiB)
+        try container.encodeIfPresent(timeCost, forKey: .timeCost)
+        try container.encodeIfPresent(parallelism, forKey: .parallelism)
+        try container.encodeIfPresent(requiresKeyfile, forKey: .requiresKeyfile)
+        try container.encodeIfPresent(compression, forKey: .compression)
     }
 
     public var effectiveKDF: VaultKDFAlgorithm {
@@ -92,11 +151,14 @@ public enum VaultCryptoError: Error, LocalizedError, Sendable {
     case invalidPassphraseOrCorrupted
     case keyDerivationFailed
     case keyfileRequired
+    case payloadDecodeFailed
 
     public var errorDescription: String? {
         switch self {
         case .invalidHeader:
-            return "Vault file does not begin with a valid Nook header."
+            return "Vault file does not begin with a valid Nook header or contains an unrepresentable header field."
+        case .payloadDecodeFailed:
+            return "Vault decrypted but the note payload could not be decoded. The file was not replaced."
         case .corruptedCiphertext:
             return "Vault could not be decrypted or failed integrity verification."
         case .invalidPassphraseOrCorrupted:
@@ -116,6 +178,11 @@ public struct VaultCrypto: Sendable {
     public static let defaultArgon2MemoryKiB = Argon2id.defaultMemoryKiB
     public static let defaultArgon2TimeCost = Argon2id.defaultTimeCost
     public static let defaultArgon2Parallelism = Argon2id.defaultParallelism
+    public static let maxPBKDF2Iterations = 10_000_000
+    public static let maxArgon2MemoryKiB = 262_144
+    public static let maxArgon2TimeCost = 10
+    public static let maxArgon2Parallelism = 16
+    public static let maxArgon2MemoryTimeKiB = 1_048_576
 
     private static let v1MagicHeader = Data("NOOKv1".utf8)
     private static let v2MagicHeader = Data("NOOKv2".utf8)
@@ -160,6 +227,7 @@ public struct VaultCrypto: Sendable {
         iterations: Int = VaultCrypto.defaultPBKDF2Iterations,
         keyfileData: Data? = nil
     ) throws -> [UInt8] {
+        try validatePBKDF2(salt: salt, iterations: iterations)
         var passwordData = combinePassphraseAndKeyfile(passphrase, keyfileData: keyfileData)
         defer { Argon2id.secureZero(&passwordData) }
         var derived = [UInt8](repeating: 0, count: 32)
@@ -208,9 +276,7 @@ public struct VaultCrypto: Sendable {
         parallelism: Int = VaultCrypto.defaultArgon2Parallelism,
         keyfileData: Data? = nil
     ) throws -> [UInt8] {
-        guard !salt.isEmpty, memoryKiB >= 8, timeCost >= 1, parallelism >= 1 else {
-            throw VaultCryptoError.keyDerivationFailed
-        }
+        try validateArgon2(salt: salt, memoryKiB: memoryKiB, timeCost: timeCost, parallelism: parallelism)
         var material = combinePassphraseAndKeyfile(passphrase, keyfileData: keyfileData)
         defer { Argon2id.secureZero(&material) }
         var derived = Argon2id.deriveKey(
@@ -250,6 +316,23 @@ public struct VaultCrypto: Sendable {
         guard header.protection == .passphrase, let salt = header.salt, !salt.isEmpty else {
             throw VaultCryptoError.invalidHeader
         }
+        if header.hasUnsupportedKDF {
+            throw VaultCryptoError.keyDerivationFailed
+        }
+        switch header.effectiveKDF {
+        case .argon2id:
+            try validateArgon2(
+                salt: salt,
+                memoryKiB: header.memoryKiB ?? Self.defaultArgon2MemoryKiB,
+                timeCost: header.timeCost ?? Self.defaultArgon2TimeCost,
+                parallelism: header.parallelism ?? Self.defaultArgon2Parallelism
+            )
+        case .pbkdf2:
+            guard let iterations = header.iterations, iterations > 0 else {
+                throw VaultCryptoError.invalidHeader
+            }
+            try validatePBKDF2(salt: salt, iterations: iterations)
+        }
         if header.isKeyfileRequired && (keyfileData == nil || keyfileData!.isEmpty) {
             throw VaultCryptoError.keyfileRequired
         }
@@ -264,10 +347,27 @@ public struct VaultCrypto: Sendable {
                 keyfileData: keyfileData
             )
         case .pbkdf2:
-            guard let iterations = header.iterations, iterations > 0 else {
-                throw VaultCryptoError.invalidHeader
-            }
-            return try deriveKeyBytes(from: passphrase, salt: salt, iterations: iterations, keyfileData: keyfileData)
+            return try deriveKeyBytes(from: passphrase, salt: salt, iterations: header.iterations!, keyfileData: keyfileData)
+        }
+    }
+
+    private func validatePBKDF2(salt: Data, iterations: Int) throws {
+        guard !salt.isEmpty, iterations > 0, iterations <= Self.maxPBKDF2Iterations else {
+            throw VaultCryptoError.keyDerivationFailed
+        }
+    }
+
+    private func validateArgon2(salt: Data, memoryKiB: Int, timeCost: Int, parallelism: Int) throws {
+        guard !salt.isEmpty,
+              memoryKiB >= 8, memoryKiB <= Self.maxArgon2MemoryKiB,
+              timeCost >= 1, timeCost <= Self.maxArgon2TimeCost,
+              parallelism >= 1, parallelism <= Self.maxArgon2Parallelism else {
+            throw VaultCryptoError.keyDerivationFailed
+        }
+        let effectiveMemoryKiB = max(memoryKiB, 8 * parallelism)
+        let (work, overflow) = effectiveMemoryKiB.multipliedReportingOverflow(by: timeCost)
+        guard !overflow, work <= Self.maxArgon2MemoryTimeKiB else {
+            throw VaultCryptoError.keyDerivationFailed
         }
     }
 
@@ -312,6 +412,9 @@ public struct VaultCrypto: Sendable {
         }
 
         let headerJSON = try encoder.encode(effectiveHeader)
+        guard !headerJSON.isEmpty, headerJSON.count <= Self.maxHeaderBytes else {
+            throw VaultCryptoError.invalidHeader
+        }
         let magic = (effectiveHeader.version >= 3 || effectiveHeader.kdf == .argon2id || effectiveHeader.requiresKeyfile == true)
             ? Self.v3MagicHeader
             : Self.v2MagicHeader
@@ -348,15 +451,25 @@ public struct VaultCrypto: Sendable {
             var plaintext = try AES.GCM.open(sealedBox, using: key, authenticating: layout.aad)
             defer { Argon2id.secureZero(&plaintext) }
 
+            let jsonBytes: Data
             if layout.header.isCompressed {
                 guard var inflated = Self.decompressDeflate(plaintext) else {
                     throw VaultCryptoError.corruptedCiphertext
                 }
                 defer { Argon2id.secureZero(&inflated) }
-                return try JSONDecoder().decode(VaultDocument.self, from: inflated)
+                jsonBytes = inflated
+            } else {
+                jsonBytes = plaintext
             }
-
-            return try JSONDecoder().decode(VaultDocument.self, from: plaintext)
+            do {
+                return try JSONDecoder().decode(VaultDocument.self, from: jsonBytes)
+            } catch is VaultCryptoError {
+                throw VaultCryptoError.corruptedCiphertext
+            } catch {
+                throw VaultCryptoError.payloadDecodeFailed
+            }
+        } catch let error as VaultCryptoError {
+            throw error
         } catch {
             if layout.header.protection == .passphrase {
                 throw VaultCryptoError.invalidPassphraseOrCorrupted

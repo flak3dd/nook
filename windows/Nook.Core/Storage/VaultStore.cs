@@ -10,7 +10,10 @@ public enum VaultStoreErrorKind
     RequiresMasterPassphrase,
     MissingVaultFile,
     InvalidPassphraseHeader,
-    WeakBackupPassphrase
+    WeakBackupPassphrase,
+    SyncConflict,
+    ReadOnly,
+    MissingMasterKey
 }
 
 public sealed class VaultStoreException(VaultStoreErrorKind kind, string message) : Exception(message)
@@ -32,50 +35,97 @@ public sealed record ResolvedVaultEnvironment(
 
 public sealed class VaultSessionKey : IDisposable
 {
+    private readonly object _gate = new();
+    private readonly byte[] _key;
     private bool _disposed;
-    internal byte[] Key { get; }
     public VaultEnvelopeHeader Header { get; }
-    public bool IsWiped => _disposed;
+    public bool IsWiped { get { lock (_gate) return _disposed; } }
 
     internal VaultSessionKey(byte[] key, VaultEnvelopeHeader header)
     {
-        Key = key;
+        _key = key;
         Header = header;
+    }
+
+    internal void UseKey(Action<byte[]> action)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            action(_key);
+        }
+    }
+
+    internal VaultDocument Decrypt(VaultCrypto crypto, ReadOnlySpan<byte> ciphertext)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return crypto.Decrypt(ciphertext, _key);
+        }
     }
 
     public void Wipe() => Dispose();
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        CryptographicOperations.ZeroMemory(Key);
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            CryptographicOperations.ZeroMemory(_key);
+        }
         GC.SuppressFinalize(this);
     }
 
     ~VaultSessionKey()
     {
-        if (!_disposed)
+        lock (_gate)
         {
-            _disposed = true;
-            CryptographicOperations.ZeroMemory(Key);
+            if (!_disposed)
+            {
+                _disposed = true;
+                CryptographicOperations.ZeroMemory(_key);
+            }
         }
     }
 }
 
 public sealed class VaultStore
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> PathWriteGates =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     public string VaultPath { get; }
     public string BackupVaultPath => VaultPath + ".bak";
     public bool HasBackupVault => File.Exists(BackupVaultPath);
+    public bool IsReadOnly { get; }
     private readonly IMasterKeyStore _keyStore;
     private readonly VaultCrypto _crypto;
+    private readonly object _ioGate = new();
+    // Only set from bytes successfully decrypted, or the exact ciphertext just written.
+    private string? _authenticatedDigest;
 
-    public VaultStore(string? vaultPath = null, IMasterKeyStore? keyStore = null, VaultCrypto? crypto = null)
+    public VaultStore(string? vaultPath = null, IMasterKeyStore? keyStore = null, VaultCrypto? crypto = null, bool readOnly = false)
     {
         VaultPath = vaultPath ?? DefaultVaultPath();
         _keyStore = keyStore ?? new DpapiMasterKeyStore();
         _crypto = crypto ?? new VaultCrypto();
+        IsReadOnly = readOnly;
+    }
+
+    // Preserve only this instance's authenticated revision, not an unauthenticated disk state.
+    public VaultStore WithReadOnly(bool readOnly)
+    {
+        lock (_ioGate)
+        {
+            return new VaultStore(VaultPath, _keyStore, _crypto, readOnly) { _authenticatedDigest = _authenticatedDigest };
+        }
+    }
+
+    private void RequireWritable()
+    {
+        if (IsReadOnly)
+            throw new VaultStoreException(VaultStoreErrorKind.ReadOnly, "This vault store is read-only; no changes were written.");
     }
 
     public static string DefaultVaultPath()
@@ -89,65 +139,69 @@ public sealed class VaultStore
     }
 
     /// <summary>
-    /// Verifies vault.nook.bak has a valid Nook envelope header and restores it over vault.nook,
-    /// preserving any damaged primary file as vault.nook.corrupt for safety.
+    /// Automatic restoration is disabled: a valid header does not authenticate a backup,
+    /// and replacing the primary could destroy a newer cloud revision.
     /// </summary>
     public bool RestoreFromBackup()
     {
-        if (!File.Exists(BackupVaultPath)) return false;
-        var backupBytes = File.ReadAllBytes(BackupVaultPath);
-        _ = _crypto.InspectHeader(backupBytes);
+        if (ReadOptionalBytes(BackupVaultPath) is null) return false;
+        throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+            "Automatic backup restoration is disabled. Preserve the primary and backup and recover manually after authenticating the backup.");
+    }
 
-        if (File.Exists(VaultPath))
+    private static byte[]? ReadOptionalBytes(string path)
+    {
+        try
         {
-            try { File.Copy(VaultPath, VaultPath + ".corrupt", overwrite: true); } catch { }
+            return File.ReadAllBytes(path);
         }
-
-        var tmp = VaultPath + ".restore.tmp";
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 8192, FileOptions.WriteThrough))
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            fs.Write(backupBytes, 0, backupBytes.Length);
-            fs.Flush(flushToDisk: true);
+            throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                $"Vault file cannot be read: '{path}'. Nothing was replaced. ({ex.Message})");
         }
-        File.Move(tmp, VaultPath, overwrite: true);
-        return true;
     }
 
     private (byte[] Bytes, VaultEnvelopeHeader Header) ReadValidatedVaultBytes()
     {
-        var bytes = File.ReadAllBytes(VaultPath);
-        try
-        {
-            var header = _crypto.InspectHeader(bytes);
-            return (bytes, header);
-        }
-        catch (VaultCryptoException ex) when (ex.Kind == VaultCryptoErrorKind.InvalidHeader && HasBackupVault)
-        {
-            if (RestoreFromBackup())
-            {
-                var recovered = File.ReadAllBytes(VaultPath);
-                return (recovered, _crypto.InspectHeader(recovered));
-            }
-            throw;
-        }
+        var bytes = ReadOptionalBytes(VaultPath)
+            ?? throw new VaultStoreException(VaultStoreErrorKind.MissingVaultFile, "Encrypted vault file does not exist.");
+        return (bytes, _crypto.InspectHeader(bytes));
     }
 
     public VaultEnvelopeHeader? InspectCurrentHeader()
     {
-        if (!File.Exists(VaultPath))
-        {
-            if (HasBackupVault && TryRestoreBackupQuietly())
-            {
-                return ReadValidatedVaultBytes().Header;
-            }
-            return null;
-        }
-        return ReadValidatedVaultBytes().Header;
+        var bytes = ReadOptionalBytes(VaultPath);
+        if (bytes is not null) return _crypto.InspectHeader(bytes);
+        if (ReadOptionalBytes(BackupVaultPath) is not null || HasRetainedRevision())
+            throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                "Vault is missing but a backup or retained revision exists. No automatic restore was performed.");
+        return null;
     }
 
-    private bool TryRestoreBackupQuietly()
+    private bool HasRetainedRevision()
     {
-        try { return RestoreFromBackup(); } catch { return false; }
+        var dir = Path.GetDirectoryName(VaultPath);
+        if (string.IsNullOrEmpty(dir)) dir = ".";
+        var name = Path.GetFileName(VaultPath);
+        var stem = Path.GetFileNameWithoutExtension(VaultPath);
+        try
+        {
+            return Directory.EnumerateFiles(dir).Select(Path.GetFileName).Any(file => file is not null &&
+                (file.StartsWith(name + ".revision-", StringComparison.OrdinalIgnoreCase) ||
+                 file.StartsWith(name + ".pending-", StringComparison.OrdinalIgnoreCase) ||
+                 file.StartsWith(name + ".corrupt", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(file, name + ".restore.tmp", StringComparison.OrdinalIgnoreCase) ||
+                 (file.StartsWith(stem + ".conflict-", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".nook", StringComparison.OrdinalIgnoreCase))));
+        }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                $"Could not check the vault directory for retained revisions. ({ex.Message})");
+        }
     }
 
     public VaultProtectionMode CurrentProtectionMode() =>
@@ -155,55 +209,53 @@ public sealed class VaultStore
 
     public VaultDocument LoadOrInitialize()
     {
-        if (!File.Exists(VaultPath))
+        lock (_ioGate) return LoadOrInitializeCore();
+    }
+
+    private VaultDocument LoadOrInitializeCore()
+    {
+        var currentBytes = ReadOptionalBytes(VaultPath);
+        if (currentBytes is null)
         {
-            if (!(HasBackupVault && TryRestoreBackupQuietly()))
+            RequireWritable();
+            if (_authenticatedDigest is not null || ReadOptionalBytes(BackupVaultPath) is not null || HasRetainedRevision())
             {
-                var key = _keyStore.LoadOrCreateKey();
-                try
+                throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                    "Vault is missing after it was opened, or a backup or retained revision exists. Nothing was initialized or restored.");
+            }
+            var key = _keyStore.LoadOrCreateKey();
+            try
+            {
+                var initial = new VaultDocument
                 {
-                    var initial = new VaultDocument
-                    {
-                        Notes = StarterNotes(),
-                        QuickLaunchItems = StarterQuickLaunchItems()
-                    };
-                    SaveWithKey(initial, key, new VaultEnvelopeHeader { Version = 2, Protection = VaultProtectionMode.Keychain });
-                    return initial;
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(key);
-                }
+                    Notes = StarterNotes(),
+                    QuickLaunchItems = StarterQuickLaunchItems()
+                };
+                SaveWithKey(initial, key, new VaultEnvelopeHeader { Version = 2, Protection = VaultProtectionMode.Keychain });
+                return initial;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(key);
             }
         }
 
-        var (ciphertext, header) = ReadValidatedVaultBytes();
+        var ciphertext = currentBytes;
+        var header = _crypto.InspectHeader(ciphertext);
         if (header.Protection != VaultProtectionMode.Keychain)
         {
             throw new VaultStoreException(VaultStoreErrorKind.RequiresMasterPassphrase, "Vault is encrypted with a Master Password.");
         }
 
-        var masterKey = _keyStore.LoadOrCreateKey();
+        RequireWritable();
+        var masterKey = _keyStore.TryLoadKey() ?? throw new VaultStoreException(
+            VaultStoreErrorKind.MissingMasterKey,
+            "The device key for this vault is missing. A new key was not created, and the vault was not replaced.");
         try
         {
-            VaultDocument doc;
-            try
-            {
-                doc = _crypto.Decrypt(ciphertext, masterKey);
-            }
-            catch (VaultCryptoException ex) when (ex.Kind == VaultCryptoErrorKind.CorruptedCiphertext && HasBackupVault)
-            {
-                if (TryRestoreBackupQuietly())
-                {
-                    var recovered = File.ReadAllBytes(VaultPath);
-                    doc = _crypto.Decrypt(recovered, masterKey);
-                }
-                else
-                {
-                    throw;
-                }
-            }
-            if (header.Version < 2)
+            var doc = _crypto.Decrypt(ciphertext, masterKey);
+            _authenticatedDigest = Digest(ciphertext);
+            if (header.Version < 2 && !IsReadOnly)
             {
                 SaveWithKey(doc, masterKey, new VaultEnvelopeHeader { Version = 2, Protection = VaultProtectionMode.Keychain });
             }
@@ -217,26 +269,26 @@ public sealed class VaultStore
 
     public (VaultDocument Document, VaultSessionKey Session) UnlockWithPassphrase(string passphrase, ReadOnlySpan<byte> keyfileBytes = default)
     {
-        if (!File.Exists(VaultPath) && !(HasBackupVault && TryRestoreBackupQuietly()))
+        lock (_ioGate)
         {
-            throw new VaultStoreException(VaultStoreErrorKind.MissingVaultFile, "Encrypted vault file does not exist.");
-        }
-        var (ciphertext, header) = ReadValidatedVaultBytes();
-        if (header.Protection != VaultProtectionMode.Passphrase || header.Salt is null)
-        {
-            throw new VaultStoreException(VaultStoreErrorKind.InvalidPassphraseHeader, "Vault header is missing key derivation parameters.");
-        }
+            var (ciphertext, header) = ReadValidatedVaultBytes();
+            if (header.Protection != VaultProtectionMode.Passphrase || header.Salt is null)
+            {
+                throw new VaultStoreException(VaultStoreErrorKind.InvalidPassphraseHeader, "Vault header is missing key derivation parameters.");
+            }
 
-        var derived = _crypto.DeriveKeyForHeader(header, passphrase, keyfileBytes);
-        try
-        {
-            var doc = _crypto.Decrypt(ciphertext, derived);
-            return (doc, new VaultSessionKey(derived, header));
-        }
-        catch
-        {
-            CryptographicOperations.ZeroMemory(derived);
-            throw;
+            var derived = _crypto.DeriveKeyForHeader(header, passphrase, keyfileBytes);
+            try
+            {
+                var doc = _crypto.Decrypt(ciphertext, derived);
+                _authenticatedDigest = Digest(ciphertext);
+                return (doc, new VaultSessionKey(derived, header));
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(derived);
+                throw;
+            }
         }
     }
 
@@ -244,9 +296,12 @@ public sealed class VaultStore
     {
         if (session is not null)
         {
-            return _crypto.Decrypt(ciphertext, session.Key);
+            return session.Decrypt(_crypto, ciphertext);
         }
-        var key = _keyStore.LoadOrCreateKey();
+        RequireWritable();
+        var key = _keyStore.TryLoadKey() ?? throw new VaultStoreException(
+            VaultStoreErrorKind.MissingMasterKey,
+            "The device key for this vault is missing. A new key was not created, and the vault was not replaced.");
         try
         {
             return _crypto.Decrypt(ciphertext, key);
@@ -266,6 +321,7 @@ public sealed class VaultStore
         int argon2MemoryKiB = VaultCrypto.DefaultArgon2MemoryKiB,
         int argon2TimeCost = VaultCrypto.DefaultArgon2TimeCost)
     {
+        RequireWritable();
         var salt = _crypto.GenerateRandomSalt();
         var hasKeyfile = !keyfileBytes.IsEmpty;
         byte[] derived;
@@ -306,13 +362,22 @@ public sealed class VaultStore
             };
         }
 
-        SaveWithKey(document, derived, header);
-        _keyStore.DeleteKey();
-        return new VaultSessionKey(derived, header);
+        try
+        {
+            SaveWithKey(document, derived, header);
+            _keyStore.DeleteKey();
+            return new VaultSessionKey(derived, header);
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(derived);
+            throw;
+        }
     }
 
     public void DisablePassphraseProtection(VaultDocument document)
     {
+        RequireWritable();
         var key = _keyStore.LoadOrCreateKey();
         try
         {
@@ -448,8 +513,11 @@ public sealed class VaultStore
         var addedNotes = 0;
         var updatedNotes = 0;
 
+        var purgedIds = current.PurgedNoteIds.Concat(imported.PurgedNoteIds).Distinct().ToList();
+        var purged = purgedIds.ToHashSet();
         foreach (var incoming in imported.Notes)
         {
+            if (purged.Contains(incoming.Id)) continue;
             var idx = mergedNotes.FindIndex(x => x.Id == incoming.Id);
             if (idx >= 0)
             {
@@ -465,6 +533,7 @@ public sealed class VaultStore
                 addedNotes++;
             }
         }
+        mergedNotes.RemoveAll(n => purged.Contains(n.Id));
 
         var mergedEndpoints = current.QuickLaunchItems.ToList();
         var addedEndpoints = 0;
@@ -482,7 +551,7 @@ public sealed class VaultStore
         }
 
         return new VaultBackupMergeSummary(
-            new VaultDocument { Notes = mergedNotes, QuickLaunchItems = mergedEndpoints },
+            new VaultDocument { Notes = mergedNotes, QuickLaunchItems = mergedEndpoints, PurgedNoteIds = purgedIds },
             addedNotes,
             updatedNotes,
             addedEndpoints);
@@ -543,88 +612,195 @@ public sealed class VaultStore
 
     public void Save(VaultDocument document, VaultSessionKey? session = null)
     {
-        if (session is not null)
+        RequireWritable();
+        lock (_ioGate)
         {
-            SaveWithKey(document, session.Key, session.Header);
-            return;
+            var current = RequireExpectedRevision();
+            if (session is not null)
+            {
+                session.UseKey(key =>
+                {
+                    AuthenticateCurrentForSave(current, key);
+                    SaveWithKey(document, key, session.Header);
+                });
+                return;
+            }
+            if (current is not null && _crypto.InspectHeader(current).Protection == VaultProtectionMode.Passphrase)
+            {
+                throw new VaultStoreException(VaultStoreErrorKind.RequiresMasterPassphrase, "Vault is encrypted with a Master Password.");
+            }
+            var key = current is null
+                ? _keyStore.LoadOrCreateKey()
+                : _keyStore.TryLoadKey() ?? throw new VaultStoreException(
+                    VaultStoreErrorKind.MissingMasterKey,
+                    "The device key for this vault is missing. A new key was not created, and the vault was not replaced.");
+            try
+            {
+                AuthenticateCurrentForSave(current, key);
+                SaveWithKey(document, key, new VaultEnvelopeHeader { Version = 2, Protection = VaultProtectionMode.Keychain });
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
         }
-        if (CurrentProtectionMode() == VaultProtectionMode.Passphrase)
+    }
+
+    private static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
+    internal void VerifyExpectedRevision()
+    {
+        lock (_ioGate) { _ = RequireExpectedRevision(); }
+    }
+
+    private byte[]? RequireExpectedRevision(bool ignoreOwnNewRevision = false)
+    {
+        var current = ReadOptionalBytes(VaultPath);
+        if (_authenticatedDigest is null)
         {
-            throw new VaultStoreException(VaultStoreErrorKind.RequiresMasterPassphrase, "Vault is encrypted with a Master Password.");
+            if (current is null && ReadOptionalBytes(BackupVaultPath) is null &&
+                (ignoreOwnNewRevision || !HasRetainedRevision())) return null;
+            throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                "Vault revision is not authenticated, or a backup exists. Nothing was replaced.");
         }
-        var key = _keyStore.LoadOrCreateKey();
-        try
+        if (current is null || !string.Equals(_authenticatedDigest, Digest(current), StringComparison.Ordinal))
+            throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                "Vault changed or is missing since it was authenticated. Nothing was replaced.");
+        return current;
+    }
+
+    private void AuthenticateCurrentForSave(byte[]? current, byte[] key)
+    {
+        if (current is null) return;
+        try { _ = _crypto.Decrypt(current, key); }
+        catch (VaultCryptoException)
         {
-            SaveWithKey(document, key, new VaultEnvelopeHeader { Version = 2, Protection = VaultProtectionMode.Keychain });
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(key);
+            throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                "The current vault cannot be authenticated with this session. Nothing was replaced.");
         }
     }
 
     private void SaveWithKey(VaultDocument document, ReadOnlySpan<byte> key, VaultEnvelopeHeader header)
     {
-        var dir = Path.GetDirectoryName(VaultPath);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        var encrypted = _crypto.Encrypt(document, key, header);
-
-        // Maintain crash-safe rolling backup of the previous valid encrypted vault before swapping
-        if (File.Exists(VaultPath))
+        RequireWritable();
+        lock (_ioGate)
         {
-            try
+            var dir = Path.GetDirectoryName(VaultPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var gate = PathWriteGates.GetOrAdd(Path.GetFullPath(VaultPath), _ => new object());
+            lock (gate)
             {
-                var existing = File.ReadAllBytes(VaultPath);
-                if (existing.Length > 0)
+                using var writeLock = AcquireWriteLock();
+                var expected = RequireExpectedRevision();
+                var encrypted = _crypto.Encrypt(document, key, header);
+                var id = Guid.NewGuid().ToString("N");
+                var tmp = VaultPath + ".pending-" + id + ".tmp";
+                WriteNewDurably(tmp, encrypted);
+                // Preserve our own ciphertext even if a non-cooperating writer replaces the
+                // primary immediately after our save. This file is never overwritten.
+                WriteNewDurably(VaultPath + ".revision-new-" + id, encrypted);
+
+                // Recheck after encryption and flush. File.Replace backs up the displaced
+                // path, but its behavior with unrelated writers or cloud filesystems is not
+                // a compare-and-swap guarantee.
+                _ = RequireExpectedRevision(ignoreOwnNewRevision: expected is null);
+                if (expected is null)
                 {
-                    _ = _crypto.InspectHeader(existing);
-                    var bakTmp = BackupVaultPath + ".tmp";
-                    using (var bfs = new FileStream(bakTmp, FileMode.Create, FileAccess.Write, FileShare.None, 8192, FileOptions.WriteThrough))
+                    try { File.Move(tmp, VaultPath, overwrite: false); }
+                    catch (IOException ex)
                     {
-                        bfs.Write(existing, 0, existing.Length);
-                        bfs.Flush(flushToDisk: true);
+                        throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                            $"Vault creation conflicted; pending ciphertext remains at '{tmp}'. ({ex.Message})");
                     }
-                    File.Move(bakTmp, BackupVaultPath, overwrite: true);
+                    _authenticatedDigest = Digest(encrypted);
+                    return;
                 }
-            }
-            catch
-            {
-                // Ignore if existing primary is unreadable; proceed with atomic write of fresh valid vault.
-            }
-        }
 
-        var tmp = VaultPath + ".tmp";
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 8192, FileOptions.WriteThrough))
-        {
-            fs.Write(encrypted, 0, encrypted.Length);
-            fs.Flush(flushToDisk: true);
+                var displaced = VaultPath + ".revision-" + id;
+                try
+                {
+                    File.Replace(tmp, VaultPath, displaced);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+                {
+                    throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                        $"Vault replacement failed or is unsupported. Preserve the primary and pending ciphertext '{tmp}'. ({ex.Message})");
+                }
+
+                var actualDisplaced = ReadOptionalBytes(displaced);
+                if (actualDisplaced is null || !string.Equals(Digest(expected), Digest(actualDisplaced), StringComparison.Ordinal))
+                {
+                    throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                        $"Vault changed during replacement. The displaced ciphertext is at '{displaced}' and the local ciphertext is at '{VaultPath}'; preserve both and resolve manually.");
+                }
+                _authenticatedDigest = Digest(encrypted);
+
+                // Never overwrite an existing backup. Further revisions remain in unique files.
+                try { File.Move(displaced, BackupVaultPath, overwrite: false); }
+                catch (IOException) { /* The unique displaced revision remains in place. */ }
+                catch (UnauthorizedAccessException) { /* The unique displaced revision remains in place. */ }
+            }
         }
-        File.Move(tmp, VaultPath, overwrite: true);
     }
 
-    public static string GenerateMemorablePassphrase(int wordCount = 4, string separator = "-", bool includeNumber = true)
+    private FileStream AcquireWriteLock()
     {
-        string[] words =
-        [
-            "amber", "anchor", "apricot", "atlas", "aurora", "bamboo", "banyan", "basil",
-            "beacon", "berry", "birch", "blossom", "breeze", "canyon", "cedar", "celadon",
-            "cinder", "citrus", "clover", "cobalt", "comet", "coral", "cosmos", "cypress",
-            "dahlia", "dawn", "delta", "drizzle", "dune", "echo", "ember", "emerald",
-            "falcon", "fern", "fjord", "flint", "forest", "frost", "garden", "garnet",
-            "glacier", "grove", "harbor", "hazel", "horizon", "indigo", "iris", "island",
-            "ivory", "jade", "jasmine", "juniper", "kelp", "kestrel", "lagoon", "lantern",
-            "larch", "laurel", "lavender", "lemon", "lichen", "lilac", "lotus", "lunar",
-            "mango", "maple", "marigold", "matcha", "meadow", "meteor", "mist", "mochi",
-            "monarch", "moss", "nectar", "nebula", "nutmeg", "oasis", "obsidian", "olive",
-            "onyx", "opal", "orchid", "osprey", "otter", "papaya", "peach", "pebble",
-            "peony", "petal", "pine", "plum", "polaris", "poplar", "prism", "quartz",
-            "quince", "rain", "raven", "redwood", "reef", "ridge", "river", "robin",
-            "saffron", "sage", "sakura", "sandal", "sapphire", "sequoia", "sierra", "silk",
-            "silver", "solstice", "sorbet", "sparrow", "spruce", "starling", "summit", "sunbeam",
-            "thistle", "timber", "topaz", "tulip", "valley", "velvet", "verbena", "willow"
-        ];
-        var parts = new List<string>(Math.Max(3, wordCount) + 1);
-        for (var i = 0; i < Math.Max(3, wordCount); i++)
+        try
+        {
+            // Do not delete this sidecar after use: deleting a lock file can split writers
+            // between different file objects. Only cooperating Nook writers honor it.
+            return new FileStream(VaultPath + ".write-lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new VaultStoreException(VaultStoreErrorKind.SyncConflict,
+                $"Could not acquire the vault write lock. No vault was replaced. ({ex.Message})");
+        }
+    }
+
+    private static void WriteNewDurably(string path, byte[] bytes)
+    {
+        using var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 8192, FileOptions.WriteThrough);
+        fs.Write(bytes, 0, bytes.Length);
+        fs.Flush(flushToDisk: true);
+    }
+
+    internal string PreservePendingConflict(VaultDocument document, VaultSessionKey? session)
+    {
+        RequireWritable();
+        lock (_ioGate)
+        {
+            if (_authenticatedDigest is null)
+                throw new IOException("No authenticated vault revision is available for an encrypted copy.");
+            byte[] encrypted;
+            if (session is not null)
+            {
+                byte[]? result = null;
+                session.UseKey(key => result = _crypto.Encrypt(document, key, session.Header));
+                encrypted = result!;
+            }
+            else
+            {
+                var key = _keyStore.TryLoadKey() ?? throw new VaultStoreException(
+                    VaultStoreErrorKind.MissingMasterKey,
+                    "The device key for this vault is missing. A new key was not created, and the vault was not replaced.");
+                try { encrypted = _crypto.Encrypt(document, key, new VaultEnvelopeHeader { Version = 2, Protection = VaultProtectionMode.Keychain }); }
+                finally { CryptographicOperations.ZeroMemory(key); }
+            }
+            var dir = Path.GetDirectoryName(VaultPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var copy = Path.Combine(dir ?? "", Path.GetFileNameWithoutExtension(VaultPath) + ".conflict-local-" + Guid.NewGuid().ToString("N") + ".nook");
+            WriteNewDurably(copy, encrypted);
+            return copy;
+        }
+    }
+
+    public static string GenerateMemorablePassphrase(int wordCount = 6, string separator = "-", bool includeNumber = false)
+    {
+        var words = EffWordlist.Words;
+        var count = Math.Max(6, wordCount);
+        var parts = new List<string>(count + 1);
+        for (var i = 0; i < count; i++)
         {
             parts.Add(words[RandomNumberGenerator.GetInt32(words.Length)]);
         }

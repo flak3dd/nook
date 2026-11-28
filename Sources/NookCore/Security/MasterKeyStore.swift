@@ -20,6 +20,8 @@ public enum MasterKeyStoreError: Error, LocalizedError, Sendable {
 /// Abstraction for retrieving, provisioning, or purging the vault's 256-bit AES master key.
 public protocol MasterKeyStore: Sendable {
     func loadOrCreateKey() throws -> SymmetricKey
+    /// Returns the existing device key. Never creates one.
+    func loadExistingKey() throws -> SymmetricKey?
     func deleteKey() throws
 }
 
@@ -45,6 +47,10 @@ public struct KeychainMasterKeyStore: MasterKeyStore {
         return generated
     }
 
+    public func loadExistingKey() throws -> SymmetricKey? {
+        try readKeychainKey()
+    }
+
     public func deleteKey() throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -57,7 +63,7 @@ public struct KeychainMasterKeyStore: MasterKeyStore {
         }
     }
 
-    private func loadExistingKey() throws -> SymmetricKey? {
+    private func readKeychainKey() throws -> SymmetricKey? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -111,6 +117,12 @@ public final class InMemoryMasterKeyStore: MasterKeyStore, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return key != nil
+    }
+
+    public func loadExistingKey() throws -> SymmetricKey? {
+        lock.lock()
+        defer { lock.unlock() }
+        return key
     }
 
     public func loadOrCreateKey() throws -> SymmetricKey {

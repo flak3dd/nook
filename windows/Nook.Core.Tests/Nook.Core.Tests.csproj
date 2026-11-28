@@ -13,4 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Nook.Core\Nook.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\spec\golden-vectors.json" Link="golden-vectors.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

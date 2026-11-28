@@ -24,9 +24,13 @@ struct LockScreenView: View {
                 let needsKeyfile = viewModel.currentVaultHeader?.isKeyfileRequired == true
 
                 VStack(spacing: 5) {
-                    Text("Nook Vault is Encrypted")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    Text(viewModel.activeProfile.name)
+                        .font(.nook(size: 20, weight: .semibold))
                         .foregroundStyle(Color(pastel: palette.primaryInk))
+                        .accessibilityLabel("Vault \(viewModel.activeProfile.name)")
+                    Text("Unlock")
+                        .font(.nook(size: 13))
+                        .foregroundStyle(Color(pastel: palette.secondaryInk))
                     HStack(spacing: 6) {
                         Text(isArgon2 ? "NOOKv3 Argon2id" : "NOOKv2 PBKDF2")
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -35,23 +39,30 @@ struct LockScreenView: View {
                             .padding(.vertical, 2)
                             .background(Color(pastel: palette.accentSoft), in: Capsule())
                         if needsKeyfile {
-                            Text("Keyfile 2FA Required")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(Color.orange)
+                            Text("Keyfile required")
+                                .font(.nook(size: 12, weight: .semibold))
+                                .foregroundStyle(Color(pastel: palette.primaryInk))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(Color.orange.opacity(0.14), in: Capsule())
+                                .background(Color(pastel: palette.accentSoft), in: Capsule())
+                                .accessibilityLabel("Keyfile required")
                         }
                     }
-                    Text("Enter your Master Password\(needsKeyfile ? " and attach your 2FA Keyfile" : "") to decrypt in memory.")
-                        .font(.system(size: 12))
+                    Text(needsKeyfile
+                         ? "Enter the master password and the required keyfile. A keyfile is an extra file, not a second factor. Nook cannot reset a lost password or keyfile."
+                         : "Enter the master password. Nook cannot reset a lost password. An encrypted backup is the recovery path.")
+                        .font(.nook(size: 12))
+                        .multilineTextAlignment(.center)
                         .foregroundStyle(Color(pastel: palette.secondaryInk))
+                        .frame(maxWidth: 360)
                 }
 
                 VStack(spacing: 8) {
                     SecureField("Master Password", text: $passphraseInput)
                         .textFieldStyle(.plain)
                         .focused($isPassphraseFocused)
+                        .accessibilityLabel("Master password")
+                        .accessibilityHint("Required to unlock this vault")
                         .font(.system(size: 13))
                         .foregroundStyle(Color(pastel: palette.primaryInk))
                         .padding(.horizontal, 12)

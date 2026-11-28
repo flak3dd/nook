@@ -16,6 +16,7 @@ struct MainPanelView: View {
     @State private var newPalletTheme: PastelTheme? = nil
     @State private var isRenamingPallet = false
     @State private var renamePalletDraft = ""
+    @State private var navigationRevealed = false
 
     private enum ActiveSurface: Equatable {
         case locked, settings, smartImport, securityHealth, workspace
@@ -350,6 +351,7 @@ struct MainPanelView: View {
                 }
                 .buttonStyle(.nookTactile)
                 .disabled(viewModel.isLocked)
+                .accessibilityLabel("New note")
                 .help("New note (⌘N)")
 
                 Button {
@@ -359,7 +361,7 @@ struct MainPanelView: View {
                     Image(systemName: "sparkles")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Color(pastel: isPasteActive ? palette.accent : palette.secondaryInk))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 32, height: 32)
                         .background(
                             Color(pastel: isPasteActive ? palette.accentSoft : palette.idleCard),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -367,6 +369,7 @@ struct MainPanelView: View {
                 }
                 .buttonStyle(.nookTactile)
                 .disabled(viewModel.isLocked)
+                .accessibilityLabel("Smart credential import")
                 .help("Smart credential import (⌘⇧N)")
 
                 Button {
@@ -376,7 +379,7 @@ struct MainPanelView: View {
                     Image(systemName: "folder.badge.gearshape")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Color(pastel: isScanActive ? palette.accent : palette.secondaryInk))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 32, height: 32)
                         .background(
                             Color(pastel: isScanActive ? palette.accentSoft : palette.idleCard),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -384,6 +387,7 @@ struct MainPanelView: View {
                 }
                 .buttonStyle(.nookTactile)
                 .disabled(viewModel.isLocked)
+                .accessibilityLabel("Scan directory for secrets")
                 .help("Scan directory for keys, APIs & .env configs (⌘⇧D)")
 
                 Button {
@@ -394,7 +398,7 @@ struct MainPanelView: View {
                     Image(systemName: "checkmark.shield")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Color(pastel: viewModel.isSecurityHealthPresented ? palette.accent : palette.secondaryInk))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 32, height: 32)
                         .background(
                             Color(pastel: viewModel.isSecurityHealthPresented ? palette.accentSoft : palette.idleCard),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -402,6 +406,7 @@ struct MainPanelView: View {
                 }
                 .buttonStyle(.nookTactile)
                 .disabled(viewModel.isLocked)
+                .accessibilityLabel("Security health")
                 .help("Security Health Dashboard & Expiry Alerts")
 
                 // Quick Pastel Palette Menu (Light + Dark Pastels + Auto System Mode)
@@ -459,11 +464,12 @@ struct MainPanelView: View {
                         .fill(Color(pastel: viewModel.effectiveTheme.palette.swatch))
                         .overlay(Circle().stroke(Color(pastel: palette.accent).opacity(0.6), lineWidth: 1.2))
                         .frame(width: 18, height: 18)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 32, height: 32)
                         .background(Color(pastel: palette.idleCard), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .accessibilityLabel("Switch pastel theme")
                 .help("Switch light/dark pastel theme")
 
                 Button {
@@ -475,13 +481,14 @@ struct MainPanelView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(Color(pastel: viewModel.isPanelPinned ? palette.accent : palette.secondaryInk))
                         .rotationEffect(.degrees(viewModel.isPanelPinned ? -18 : 0))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 32, height: 32)
                         .background(
                             Color(pastel: viewModel.isPanelPinned ? palette.accentSoft : palette.idleCard),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
                 }
                 .buttonStyle(.nookTactile)
+                .accessibilityLabel(viewModel.isPanelPinned ? "Unpin panel" : "Pin panel")
                 .help(viewModel.isPanelPinned ? "Unpin panel (auto-hides on outside click)" : "Pin panel on top")
 
                 if viewModel.isLockAvailable && !viewModel.isLocked {
@@ -491,10 +498,11 @@ struct MainPanelView: View {
                         Image(systemName: "lock")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Color(pastel: palette.secondaryInk))
-                            .frame(width: 26, height: 26)
+                            .frame(width: 32, height: 32)
                             .background(Color(pastel: palette.idleCard), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.nookTactile)
+                    .accessibilityLabel("Lock vault")
                     .help("Lock vault (⌘L)")
                 }
 
@@ -506,22 +514,24 @@ struct MainPanelView: View {
                         .foregroundStyle(Color(pastel: viewModel.isSettingsPresented ? palette.accent : palette.secondaryInk))
                         .rotationEffect(.degrees(viewModel.isSettingsPresented ? 45 : 0))
                         .animation(NookMotion.resolve(NookMotion.smooth, reduceMotion: reduceMotion), value: viewModel.isSettingsPresented)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 32, height: 32)
                         .background(
                             Color(pastel: viewModel.isSettingsPresented ? palette.accentSoft : palette.idleCard),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
                 }
                 .buttonStyle(.nookTactile)
+                .accessibilityLabel("Settings")
                 .help("Hotkey, Backups, CLI & Preferences (⌘,)")
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Color(pastel: palette.secondaryInk))
-                        .frame(width: 24, height: 24)
+                        .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.nookTactile)
+                .accessibilityLabel("Hide Nook")
                 .help("Hide Nook (Esc)")
             }
         }
@@ -556,21 +566,40 @@ struct MainPanelView: View {
                 SecurityHealthOverlayView(viewModel: viewModel)
                     .transition(surfaceTransition)
             case .workspace:
-                HStack(spacing: 0) {
-                    SidebarView(viewModel: viewModel)
-                        .frame(width: 228)
-
-                    Divider()
-                        .overlay(Color(pastel: palette.border).opacity(0.6))
-
-                    if let note = viewModel.selectedNote {
-                        NoteEditorView(
-                            viewModel: viewModel,
-                            note: note,
-                            titleFocus: $isTitleFocused
-                        )
-                    } else {
-                        emptyEditorState
+                GeometryReader { geo in
+                    let layout = WorkspaceColumnLayout.forWidth(geo.size.width)
+                    HStack(spacing: 0) {
+                        if layout == .threeColumn || (layout == .listAndDetail && navigationRevealed) {
+                            VaultNavigationRail(viewModel: viewModel)
+                                .frame(width: 168)
+                            Divider().overlay(Color(pastel: palette.border).opacity(0.6))
+                        }
+                        if layout != .singlePane || !viewModel.narrowShowsDetail {
+                            VaultItemList(viewModel: viewModel)
+                                .frame(width: layout == .singlePane ? nil : 240)
+                                .frame(maxWidth: layout == .singlePane ? .infinity : nil)
+                        }
+                        if layout != .singlePane || viewModel.narrowShowsDetail {
+                            if layout != .singlePane {
+                                Divider().overlay(Color(pastel: palette.border).opacity(0.6))
+                            }
+                            VStack(spacing: 0) {
+                                if layout == .singlePane {
+                                    Button("Back to results") { viewModel.narrowShowsDetail = false }
+                                        .nookControl("Back to results", hint: "Returns to the item list")
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                } else if layout == .listAndDetail {
+                                    Button(navigationRevealed ? "Hide sections" : "Sections") {
+                                        navigationRevealed.toggle()
+                                    }
+                                    .nookControl(navigationRevealed ? "Hide sections" : "Show sections", hint: "Shows or hides vault navigation")
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                detailColumn
+                            }
+                        }
                     }
                 }
                 .transition(surfaceTransition)
@@ -598,6 +627,15 @@ struct MainPanelView: View {
         .background(Color(pastel: palette.editorBackground))
     }
 
+    @ViewBuilder
+    private var detailColumn: some View {
+        if let note = viewModel.selectedNote {
+            NoteEditorView(viewModel: viewModel, note: note, titleFocus: $isTitleFocused)
+        } else {
+            emptyEditorState
+        }
+    }
+
     private var footerStatusBar: some View {
         let bannerTransition: AnyTransition = reduceMotion
             ? .opacity
@@ -607,6 +645,21 @@ struct MainPanelView: View {
             )
 
         return HStack(spacing: 8) {
+            Text(viewModel.savePhase.label)
+                .font(.nook(size: 12, weight: .semibold))
+                .foregroundStyle(Color(pastel: palette.primaryInk))
+                .accessibilityLabel("Save status \(viewModel.savePhase.label)")
+            if let detail = viewModel.savePhase.detail {
+                Text(detail)
+                    .font(.nook(size: 11))
+                    .foregroundStyle(Color(pastel: palette.secondaryInk))
+                    .lineLimit(1)
+            }
+            Text(viewModel.isLocked ? "Locked" : "Vault unlocked")
+                .font(.nook(size: 11))
+                .foregroundStyle(Color(pastel: palette.secondaryInk))
+                .accessibilityLabel(viewModel.isLocked ? "Vault is locked" : "Vault is unlocked")
+            Spacer(minLength: 8)
             Group {
                 if let error = viewModel.vaultError {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -726,6 +779,7 @@ struct MainPanelView: View {
         .opacity(0)
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var newPalletPopover: some View {

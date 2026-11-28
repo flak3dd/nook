@@ -80,31 +80,16 @@ enum MacAutoTypeService {
         }
     }
 
-    /// Extracts an SSH target (`user@host` or `host`) from a note's secrets if present.
+    /// Extracts an SSH target from a note. Values that are not a single host, user and port are refused,
+    /// including anything that would be executed as a shell command.
     static func inferSshCommand(for note: NoteItem) -> String? {
         let hostEntry = note.secrets.first { s in
             let l = s.label.lowercased()
             return !s.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                 (l.contains("ssh") || l.contains("host") || l.contains("server") || l == "ip" || l.contains("address"))
         }
-        guard let rawHost = hostEntry?.value.trimmingCharacters(in: .whitespacesAndNewlines), !rawHost.isEmpty else {
-            return nil
-        }
-        if rawHost.lowercased().hasPrefix("ssh ") {
-            return rawHost
-        }
-        let cleaned = rawHost
-            .replacingOccurrences(of: "ssh://", with: "")
-            .replacingOccurrences(of: "https://", with: "")
-            .replacingOccurrences(of: "http://", with: "")
-        if cleaned.contains("@") {
-            return "ssh \(shellQuote(cleaned))"
-        }
-        if let user = AutoTypeSequenceParser.findUsernameSecret(in: note)?.value.trimmingCharacters(in: .whitespacesAndNewlines),
-           !user.isEmpty, !user.contains(" ") {
-            return "ssh \(shellQuote("\(user)@\(cleaned)"))"
-        }
-        return "ssh \(shellQuote(cleaned))"
+        let fallback = AutoTypeSequenceParser.findUsernameSecret(in: note)?.value
+        return SshTargetParser.parse(hostEntry?.value, fallbackUsername: fallback)?.shellCommand
     }
 
     static func shellQuote(_ value: String) -> String {

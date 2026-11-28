@@ -555,8 +555,29 @@ internal static class Program
 
     private static string? ReadPassword(string prompt)
     {
-        var envPass = Environment.GetEnvironmentVariable("NOOK_MASTER_PASSWORD");
-        if (!string.IsNullOrEmpty(envPass) && prompt.Contains("Vault", StringComparison.OrdinalIgnoreCase)) return envPass;
+        if (prompt.Contains("Vault", StringComparison.OrdinalIgnoreCase))
+        {
+            var filePass = Environment.GetEnvironmentVariable("NOOK_MASTER_PASSWORD_FILE");
+            if (!string.IsNullOrWhiteSpace(filePass))
+            {
+                try
+                {
+                    var text = File.ReadAllText(filePass).TrimEnd('\r', '\n');
+                    if (text.Length > 0) return text;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"error: could not read NOOK_MASTER_PASSWORD_FILE ({ex.Message})");
+                    return null;
+                }
+            }
+            var envPass = Environment.GetEnvironmentVariable("NOOK_MASTER_PASSWORD");
+            if (!string.IsNullOrEmpty(envPass))
+            {
+                Console.Error.WriteLine("warning: NOOK_MASTER_PASSWORD is visible to other processes and may be stored in shell history. Prefer a console prompt or NOOK_MASTER_PASSWORD_FILE.");
+                return envPass;
+            }
+        }
 
         Console.Error.Write(prompt);
         var sb = new StringBuilder();
@@ -575,6 +596,7 @@ internal static class Program
         var psi = new ProcessStartInfo { FileName = commandTokens[0], UseShellExecute = false };
         foreach (var a in commandTokens.Skip(1)) psi.ArgumentList.Add(a);
         psi.Environment.Remove("NOOK_MASTER_PASSWORD");
+        psi.Environment.Remove("NOOK_MASTER_PASSWORD_FILE");
         foreach (var (k, v) in variables) psi.Environment[k] = v;
 
         try

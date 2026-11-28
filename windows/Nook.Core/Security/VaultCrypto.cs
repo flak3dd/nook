@@ -113,6 +113,15 @@ public sealed class VaultCrypto
     public const int DefaultArgon2TimeCost = Argon2id.DefaultTimeCost;
     public const int DefaultArgon2Parallelism = Argon2id.DefaultParallelism;
 
+    // Local resource policy, not a change to the NOOK file format. macOS and older
+    // releases may accept higher custom costs; such vaults must be re-encrypted
+    // with supported costs on a trusted machine before opening here.
+    public const int MaxPbkdf2Iterations = 10_000_000;
+    public const int MaxArgon2MemoryKiB = 262_144; // 256 MiB
+    public const int MaxArgon2TimeCost = 10;
+    public const int MaxArgon2Parallelism = 16;
+    public const int MaxArgon2MemoryTimeKiB = 1_048_576; // KiB * passes
+
     private static readonly byte[] V1Magic = "NOOKv1"u8.ToArray();
     private static readonly byte[] V2Magic = "NOOKv2"u8.ToArray();
     private static readonly byte[] V3Magic = "NOOKv3"u8.ToArray();
@@ -156,10 +165,7 @@ public sealed class VaultCrypto
 
     public byte[] DeriveKey(string passphrase, byte[] salt, int iterations = DefaultPbkdf2Iterations, ReadOnlySpan<byte> keyfileBytes = default)
     {
-        if (salt.Length == 0 || iterations <= 0)
-        {
-            throw new VaultCryptoException(VaultCryptoErrorKind.KeyDerivationFailed, "Invalid PBKDF2 parameters.");
-        }
+        ValidatePbkdf2Parameters(salt, iterations);
         var material = CombinePassphraseAndKeyfile(passphrase, keyfileBytes);
         try
         {
@@ -179,10 +185,7 @@ public sealed class VaultCrypto
         int parallelism = DefaultArgon2Parallelism,
         ReadOnlySpan<byte> keyfileBytes = default)
     {
-        if (salt.Length == 0 || memoryKiB < 8 || timeCost < 1 || parallelism < 1)
-        {
-            throw new VaultCryptoException(VaultCryptoErrorKind.KeyDerivationFailed, "Invalid Argon2id parameters.");
-        }
+        ValidateArgon2Parameters(salt, memoryKiB, timeCost, parallelism);
         var material = CombinePassphraseAndKeyfile(passphrase, keyfileBytes);
         try
         {
@@ -200,6 +203,30 @@ public sealed class VaultCrypto
         {
             throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "Vault header is missing salt/KDF parameters.");
         }
+
+        // Check costs before preparing password material or invoking either KDF.
+        // Unsupported costs are not structural corruption and must not trigger
+        // InvalidHeader-based automatic backup recovery.
+        if (header.EffectiveKdf == VaultKdfAlgorithm.Argon2id)
+        {
+            ValidateArgon2Parameters(header.Salt,
+                header.MemoryKiB ?? DefaultArgon2MemoryKiB,
+                header.TimeCost ?? DefaultArgon2TimeCost,
+                header.Parallelism ?? DefaultArgon2Parallelism);
+        }
+        else if (header.EffectiveKdf == VaultKdfAlgorithm.Pbkdf2)
+        {
+            if (header.Iterations is null or <= 0)
+            {
+                throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "PBKDF2 iteration count is missing or invalid.");
+            }
+            ValidatePbkdf2Parameters(header.Salt, header.Iterations.Value);
+        }
+        else
+        {
+            throw new VaultCryptoException(VaultCryptoErrorKind.KeyDerivationFailed, "Unsupported vault KDF algorithm.");
+        }
+
         if (header.IsKeyfileRequired && keyfileBytes.IsEmpty)
         {
             throw new VaultCryptoException(VaultCryptoErrorKind.KeyfileRequired, "This vault requires its 2FA Keyfile in addition to the Master Password.");
@@ -214,11 +241,36 @@ public sealed class VaultCrypto
                 header.Parallelism ?? DefaultArgon2Parallelism,
                 keyfileBytes);
         }
-        if (header.Iterations is null or <= 0)
+        return DeriveKey(passphrase, header.Salt, header.Iterations!.Value, keyfileBytes);
+    }
+
+    private static void ValidatePbkdf2Parameters(byte[] salt, int iterations)
+    {
+        if (salt.Length == 0 || iterations <= 0 || iterations > MaxPbkdf2Iterations)
         {
-            throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "PBKDF2 iteration count is missing.");
+            throw new VaultCryptoException(VaultCryptoErrorKind.KeyDerivationFailed,
+                $"Invalid or unsupported PBKDF2 parameters: salt must be nonempty and iterations must be 1..{MaxPbkdf2Iterations}.");
         }
-        return DeriveKey(passphrase, header.Salt, header.Iterations.Value, keyfileBytes);
+    }
+
+    private static void ValidateArgon2Parameters(byte[] salt, int memoryKiB, int timeCost, int parallelism)
+    {
+        if (salt.Length == 0 || memoryKiB < 8 || memoryKiB > MaxArgon2MemoryKiB ||
+            timeCost < 1 || timeCost > MaxArgon2TimeCost ||
+            parallelism < 1 || parallelism > MaxArgon2Parallelism)
+        {
+            throw new VaultCryptoException(VaultCryptoErrorKind.KeyDerivationFailed,
+                $"Invalid or unsupported Argon2id parameters: salt must be nonempty; memoryKiB must be 8..{MaxArgon2MemoryKiB}, timeCost 1..{MaxArgon2TimeCost}, and parallelism 1..{MaxArgon2Parallelism}.");
+        }
+
+        // Both implementations historically clamp memory to 8 KiB per lane.
+        // Retain that behavior and bound the resulting allocation and work.
+        var effectiveMemoryKiB = Math.Max(memoryKiB, 8 * parallelism);
+        if ((long)effectiveMemoryKiB * timeCost > MaxArgon2MemoryTimeKiB)
+        {
+            throw new VaultCryptoException(VaultCryptoErrorKind.KeyDerivationFailed,
+                $"Unsupported Argon2id work factor: effective memoryKiB multiplied by timeCost must not exceed {MaxArgon2MemoryTimeKiB}.");
+        }
     }
 
     public VaultEnvelopeHeader InspectHeader(ReadOnlySpan<byte> data)
@@ -262,6 +314,11 @@ public sealed class VaultCrypto
 
             var headerJson = JsonSerializer.SerializeToUtf8Bytes(effectiveHeader, JsonOptions);
 
+            if (headerJson.Length == 0 || headerJson.Length > MaxHeaderBytes)
+            {
+                throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "NOOK envelope header exceeds the 16384-byte limit.");
+            }
+
             var aadLen = magic.Length + 4 + headerJson.Length;
             var aad = new byte[aadLen];
             magic.CopyTo(aad, 0);
@@ -304,7 +361,9 @@ public sealed class VaultCrypto
             throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "Vault file does not begin with a valid Nook header.");
         }
 
-        var (header, aad, combined) = ParseEnvelopeLayout(data);
+        var (header, headerEnd) = ParseEnvelopeLayout(data);
+        var aad = data[..headerEnd];
+        var combined = data[headerEnd..];
         if (combined.Length < NonceBytes + TagBytes)
         {
             throw new VaultCryptoException(
@@ -314,10 +373,10 @@ public sealed class VaultCrypto
                 "Vault ciphertext is truncated.");
         }
 
-        var nonce = combined.AsSpan(0, NonceBytes);
+        var nonce = combined[..NonceBytes];
         var cipherLen = combined.Length - NonceBytes - TagBytes;
-        var ciphertext = combined.AsSpan(NonceBytes, cipherLen);
-        var tag = combined.AsSpan(NonceBytes + cipherLen, TagBytes);
+        var ciphertext = combined.Slice(NonceBytes, cipherLen);
+        var tag = combined.Slice(NonceBytes + cipherLen, TagBytes);
         var plaintext = new byte[cipherLen];
         byte[]? inflated = null;
 
@@ -428,7 +487,7 @@ public sealed class VaultCrypto
         }
     }
 
-    private static (VaultEnvelopeHeader Header, byte[] Aad, byte[] Combined) ParseEnvelopeLayout(ReadOnlySpan<byte> data)
+    private static (VaultEnvelopeHeader Header, int HeaderEnd) ParseEnvelopeLayout(ReadOnlySpan<byte> data)
     {
         byte[] magic;
         if (StartsWith(data, V3Magic)) magic = V3Magic;
@@ -440,23 +499,24 @@ public sealed class VaultCrypto
             throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "Vault file header is truncated.");
         }
 
-        var headerLen = (int)BinaryPrimitives.ReadUInt32BigEndian(data.Slice(magic.Length, 4));
+        var headerLen = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(magic.Length, 4));
         var headerStart = magic.Length + 4;
-        var headerEnd = headerStart + headerLen;
 
-        if (headerLen <= 0 || headerLen > MaxHeaderBytes || data.Length < headerEnd)
+        if (headerLen == 0 || headerLen > MaxHeaderBytes || headerLen > (uint)(data.Length - headerStart))
         {
             throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "Invalid NOOK envelope header length.");
         }
+        var headerLength = (int)headerLen;
+        var headerEnd = headerStart + headerLength;
 
         VaultEnvelopeHeader? header;
         try
         {
-            header = JsonSerializer.Deserialize<VaultEnvelopeHeader>(data.Slice(headerStart, headerLen), JsonOptions);
+            header = JsonSerializer.Deserialize<VaultEnvelopeHeader>(data.Slice(headerStart, headerLength), JsonOptions);
         }
         catch
         {
-            throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "Malformed NOOK envelope JSON.");
+            throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "Malformed NOOK envelope JSON or unrepresentable header field.");
         }
 
         if (header is null)
@@ -464,7 +524,7 @@ public sealed class VaultCrypto
             throw new VaultCryptoException(VaultCryptoErrorKind.InvalidHeader, "Null NOOK envelope header.");
         }
 
-        return (header, data[..headerEnd].ToArray(), data[headerEnd..].ToArray());
+        return (header, headerEnd);
     }
 
     private static bool StartsWith(ReadOnlySpan<byte> source, ReadOnlySpan<byte> prefix) =>

@@ -421,7 +421,18 @@ private enum NookCLI {
     }
 
     private static func readMasterPassphrase() -> String? {
+        if let filePath = ProcessInfo.processInfo.environment["NOOK_MASTER_PASSWORD_FILE"],
+           !filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let url = URL(fileURLWithPath: (filePath as NSString).expandingTildeInPath)
+            if let text = try? String(contentsOf: url, encoding: .utf8) {
+                let trimmed = text.trimmingCharacters(in: .newlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+            fputs("error: could not read NOOK_MASTER_PASSWORD_FILE\n", stderr)
+            return nil
+        }
         if let envPass = ProcessInfo.processInfo.environment["NOOK_MASTER_PASSWORD"], !envPass.isEmpty {
+            fputs("warning: NOOK_MASTER_PASSWORD is visible to other processes and may be stored in shell history. Prefer a TTY prompt or NOOK_MASTER_PASSWORD_FILE.\n", stderr)
             return envPass
         }
 
@@ -468,6 +479,7 @@ private enum NookCLI {
     ) -> Int32 {
         var mergedEnv = ProcessInfo.processInfo.environment
         mergedEnv.removeValue(forKey: "NOOK_MASTER_PASSWORD")
+        mergedEnv.removeValue(forKey: "NOOK_MASTER_PASSWORD_FILE")
         for (key, value) in resolved.variables {
             mergedEnv[key] = value
         }

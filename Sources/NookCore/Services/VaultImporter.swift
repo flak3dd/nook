@@ -1,5 +1,9 @@
 import Foundation
 
+private final class PipeBox: @unchecked Sendable {
+    var data = Data()
+}
+
 /// Supported third-party password manager / browser export formats.
 public enum VaultImportFormat: String, CaseIterable, Identifiable, Sendable {
     case bitwardenJSON = "Bitwarden JSON"
@@ -148,10 +152,25 @@ public enum VaultImporter {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
         try proc.run()
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        // Read both pipes together. Reading stdout to EOF before stderr can deadlock when unzip writes a full stderr buffer.
+        let outputBox = PipeBox()
+        let errorBox = PipeBox()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outputBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errorBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.wait()
         proc.waitUntilExit()
+        let data = outputBox.data
         guard proc.terminationStatus == 0, !data.isEmpty else {
-            let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "export.data not found"
+            let errText = String(data: errorBox.data, encoding: .utf8) ?? "export.data not found"
             throw VaultImportError.unreadableArchive(errText.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return String(decoding: data, as: UTF8.self)

@@ -33,7 +33,7 @@ public final class FloatingPanelController: NSObject, NSWindowDelegate {
     public init(viewModel: VaultViewModel) {
         self.viewModel = viewModel
 
-        let initialRect = NSRect(x: 0, y: 0, width: 840, height: 500)
+        let initialRect = NSRect(x: 0, y: 0, width: 1024, height: 660)
         self.panel = NookFloatingPanel(
             contentRect: initialRect,
             styleMask: [.titled, .fullSizeContentView, .resizable],

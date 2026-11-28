@@ -57,6 +57,7 @@ internal sealed partial class MainWindow : Window
     private bool _travelIncludeQuickLaunch;
     private List<NoteItem> _notes = [];
     private List<QuickLaunchItem> _quickLaunchItems = [];
+    private readonly List<Guid> _purgedNoteIds = [];
     private readonly Dictionary<Guid, EndpointHealthStatus> _endpointStatuses = [];
     private readonly Dictionary<Guid, string> _baselineSecretValues = [];
     private readonly Dictionary<Guid, (string Title, string Body, string? Folder)> _baselineNoteSnapshots = [];
@@ -66,6 +67,12 @@ internal sealed partial class MainWindow : Window
     private Guid? _selectedNoteId;
     private string _searchQuery = string.Empty;
     private bool _isLocked;
+    // A failed save prevents a real lock. The document and session key remain in memory.
+    private bool _lockBlockedBySaveFailure;
+    private bool _lockDeferredByDialog;
+    private bool MustConcealVault => _lockBlockedBySaveFailure || _lockDeferredByDialog;
+    private string? _lockSaveError;
+    private bool _isQuitting;
     private bool _isPinned;
     private bool _isViewingTrash;
     private bool _isPreviewMode;
@@ -77,6 +84,8 @@ internal sealed partial class MainWindow : Window
     private string? _hotKeyError;
     private string? _vaultError;
     private string? _unlockError;
+    private string? _syncWarning;
+    private bool _syncCheckInProgress;
     private string? _smartBanner;
 
     // Breach check & .env diff state
@@ -116,11 +125,13 @@ internal sealed partial class MainWindow : Window
     private IntPtr _hwnd;
     private IntPtr _previousForegroundHwnd;
     private DateTimeOffset? _lastHiddenAt;
+    private long? _hiddenAtTickCount;
     private Forms.NotifyIcon? _trayIcon;
     private CancellationTokenSource? _probeCts;
     private readonly DispatcherTimer _saveDebounceTimer;
     private readonly DispatcherTimer _totpTickTimer;
     private readonly DispatcherTimer _idleLockTimer;
+    private readonly DispatcherTimer _syncCheckTimer;
     private readonly List<(SecretEntry Entry, TextBlock CodeText, TextBlock CountdownText)> _liveTotpBindings = [];
 
     // Memoized derived vault indices (invalidated via InvalidateVaultCaches)
@@ -204,15 +215,28 @@ internal sealed partial class MainWindow : Window
         _idleLockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _idleLockTimer.Tick += (_, _) =>
         {
-            if (!_isLocked && _hasLoadedVault && (int)_settings.AutoLock > 0)
+            if (!_isLocked && _lockDeferredByDialog && !_isPresentingDialog)
             {
-                if (Win32Interop.GetSystemIdleTime().TotalSeconds >= (int)_settings.AutoLock)
+                LockNow();
+            }
+            else if (!_isLocked && !MustConcealVault && _hasLoadedVault && (int)_settings.AutoLock > 0)
+            {
+                var timeout = (int)_settings.AutoLock;
+                var hiddenDeadlineReached = !IsVisible && HiddenDeadlineReached(timeout, _lastHiddenAt,
+                    _hiddenAtTickCount, DateTimeOffset.UtcNow, Environment.TickCount64);
+                if (hiddenDeadlineReached || Win32Interop.GetSystemIdleTime().TotalSeconds >= timeout)
                 {
                     LockNow();
                 }
             }
         };
         _idleLockTimer.Start();
+
+        // This desktop has no FileSystemWatcher. Poll off the UI thread instead; this
+        // reports changes only and never merges or replaces a vault automatically.
+        _syncCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        _syncCheckTimer.Tick += (_, _) => CheckVaultSyncInBackground();
+        _syncCheckTimer.Start();
 
         _clipboard.StatusChanged += RebuildFooter;
 
@@ -223,6 +247,12 @@ internal sealed partial class MainWindow : Window
         Loaded += OnWindowLoaded;
         Deactivated += OnWindowDeactivated;
         PreviewKeyDown += OnPreviewKeyDown;
+        Closing += (_, e) =>
+        {
+            if (_isQuitting) return;
+            e.Cancel = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(QuitApplication));
+        };
 
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -236,6 +266,8 @@ internal sealed partial class MainWindow : Window
         }
         else
         {
+            MarkHidden();
+            if (_settings.AutoLock == AutoLockDuration.Immediately && !_isLocked) LockNow();
             // Ensure HWND exists for global RegisterHotKey even when starting hidden in system tray
             var helper = new WindowInteropHelper(this);
             _hwnd = helper.EnsureHandle();
@@ -435,12 +467,15 @@ internal sealed partial class MainWindow : Window
                 ? $"Hide Nook ({_settings.SummonShortcut.DisplayString})"
                 : $"Show Nook ({_settings.SummonShortcut.DisplayString})";
             menu.Items.Add(toggleLabel, null, (_, _) => Dispatcher.Invoke(TogglePanel));
-            menu.Items.Add("New Note (Ctrl+N)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); CreateNewNote(); }));
-            menu.Items.Add("Smart Credential Import… (Ctrl+Shift+N)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); _overlay = OverlayMode.SmartImport; RebuildAll(); }));
-            menu.Items.Add("Preferences, Backups & CLI… (Ctrl+,)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); _overlay = OverlayMode.Settings; RebuildAll(); }));
+            if (!_isLocked && !MustConcealVault)
+            {
+                menu.Items.Add("New Note (Ctrl+N)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); CreateNewNote(); }));
+                menu.Items.Add("Smart Credential Import… (Ctrl+Shift+N)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); if (!_isLocked && !MustConcealVault) { _overlay = OverlayMode.SmartImport; RebuildAll(); } }));
+                menu.Items.Add("Preferences, Backups & CLI… (Ctrl+,)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); if (!_isLocked && !MustConcealVault) { _overlay = OverlayMode.Settings; RebuildAll(); } }));
+            }
             if (!_isLocked)
             {
-                menu.Items.Add("Lock Vault (Ctrl+L)", null, (_, _) => Dispatcher.Invoke(LockNow));
+                menu.Items.Add(MustConcealVault ? "Retry Save and Lock" : "Lock Vault (Ctrl+L)", null, (_, _) => Dispatcher.Invoke(LockNow));
             }
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Quit Nook", null, (_, _) => Dispatcher.Invoke(QuitApplication));
@@ -466,7 +501,6 @@ internal sealed partial class MainWindow : Window
         {
             Dispatcher.Invoke(() =>
             {
-                FlushSave();
                 LockNow();
                 HidePanel(restoreFocus: false);
             });
@@ -479,7 +513,6 @@ internal sealed partial class MainWindow : Window
         {
             Dispatcher.Invoke(() =>
             {
-                FlushSave();
                 LockNow();
                 HidePanel(restoreFocus: false);
             });
@@ -505,6 +538,20 @@ internal sealed partial class MainWindow : Window
         else ShowSummonedPanel();
     }
 
+    private void MarkHidden()
+    {
+        _lastHiddenAt = DateTimeOffset.UtcNow;
+        _hiddenAtTickCount = Environment.TickCount64;
+    }
+
+    private static bool HiddenDeadlineReached(int timeoutSeconds, DateTimeOffset? hiddenAt, long? hiddenAtTicks, DateTimeOffset now, long nowTicks)
+    {
+        if (!hiddenAt.HasValue || timeoutSeconds < 0) return false;
+        if (timeoutSeconds == 0) return true;
+        return (now - hiddenAt.Value).TotalSeconds >= timeoutSeconds ||
+            (hiddenAtTicks.HasValue && nowTicks - hiddenAtTicks.Value >= (long)timeoutSeconds * 1000);
+    }
+
     public void ShowSummonedPanel()
     {
         var fg = Win32Interop.GetForegroundWindow();
@@ -513,16 +560,18 @@ internal sealed partial class MainWindow : Window
             _previousForegroundHwnd = fg;
         }
 
-        if (_lastHiddenAt.HasValue)
+        if (!_isLocked && !MustConcealVault && _lastHiddenAt.HasValue)
         {
             var timeout = (int)_settings.AutoLock;
-            if (timeout == 0 || (timeout > 0 && (DateTimeOffset.UtcNow - _lastHiddenAt.Value).TotalSeconds >= timeout))
+            if (HiddenDeadlineReached(timeout, _lastHiddenAt, _hiddenAtTickCount, DateTimeOffset.UtcNow, Environment.TickCount64))
             {
                 LockNow();
             }
         }
 
-        if (!_isLocked)
+        _lastHiddenAt = null;
+        _hiddenAtTickCount = null;
+        if (!_isLocked && !MustConcealVault)
         {
             LoadVaultIfNeeded();
             if (SelectedNote is null) _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
@@ -538,17 +587,16 @@ internal sealed partial class MainWindow : Window
     public void HidePanel(bool restoreFocus)
     {
         if (!IsVisible) return;
-        FlushSave();
+        if (!_isLocked && !MustConcealVault)
+        {
+            if (_settings.AutoLock == AutoLockDuration.Immediately) LockNow();
+            else FlushSave();
+        }
         _probeCts?.Cancel();
         _revealedSecretIds.Clear();
         _overlay = OverlayMode.None;
         _isRecordingHotKey = false;
-        _lastHiddenAt = DateTimeOffset.UtcNow;
-
-        if (_settings.AutoLock == AutoLockDuration.Immediately)
-        {
-            LockNow();
-        }
+        MarkHidden();
 
         Hide();
         if (restoreFocus && _previousForegroundHwnd != IntPtr.Zero)
@@ -561,9 +609,22 @@ internal sealed partial class MainWindow : Window
 
     private void QuitApplication()
     {
+        if (_isPresentingDialog)
+        {
+            try { _trayIcon?.ShowBalloonTip(5000, "Quit cancelled", "Close the open dialog before quitting Nook.", Forms.ToolTipIcon.Warning); }
+            catch { }
+            return;
+        }
+        if (!FlushSave())
+        {
+            ShowSaveFailure("Quit cancelled", "Nook is still running and your changes remain in memory. Fix the save error and try again. A forced exit or system shutdown may lose these changes.");
+            return;
+        }
+
+        _isQuitting = true;
         _idleLockTimer.Stop();
         _totpTickTimer.Stop();
-        FlushSave();
+        _syncCheckTimer.Stop();
         if (_hwnd != IntPtr.Zero) Win32Interop.UnregisterHotKey(_hwnd, Win32Interop.HotkeyId);
         SystemEvents.SessionSwitch -= OnSessionSwitch;
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
@@ -577,7 +638,80 @@ internal sealed partial class MainWindow : Window
         System.Windows.Application.Current.Shutdown();
     }
 
+    private void ShowSaveFailure(string title, string explanation)
+    {
+        var wasPresentingDialog = _isPresentingDialog;
+        _isPresentingDialog = true;
+        try
+        {
+            System.Windows.MessageBox.Show($"{explanation}\n\n{_vaultError}", title,
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { _isPresentingDialog = wasPresentingDialog; }
+    }
+
     // MARK: - Vault & Security Operations
+
+    private static string? InspectSyncWarning(VaultStore store, VaultSyncGuard guard)
+    {
+        try
+        {
+            // These APIs only inspect the disk; they do not consume the document or key.
+            var placeholder = new VaultDocument();
+            guard.PullExternalUpdatesIfChanged(store, placeholder, null);
+            guard.ScanAndMergeConflictCopies(store, placeholder, null);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return $"{ex.Message}\n\nAutomatic merging is disabled. Preserve all vault files and resolve the conflict manually. Until then, keep Nook open: unsaved changes and key material remain in memory.";
+        }
+    }
+
+    private static string? RecordAndInspectSyncWarning(VaultStore store, VaultSyncGuard guard)
+    {
+        try { guard.RecordKnownDiskState(store.VaultPath); }
+        catch (Exception ex)
+        {
+            return $"Could not record the vault revision: {ex.Message} Keep Nook open and preserve all vault files.";
+        }
+        return InspectSyncWarning(store, guard);
+    }
+
+    private async void CheckVaultSyncInBackground()
+    {
+        if (_syncCheckInProgress || _isQuitting || _isLocked || !_hasLoadedVault) return;
+        _syncCheckInProgress = true;
+        var store = _vaultStore;
+        var guard = _syncGuard;
+        try
+        {
+            var warning = await Task.Run(() => InspectSyncWarning(store, guard));
+            // A lock or profile switch may have happened while the disk was being checked.
+            if (_isQuitting || _isLocked || !_hasLoadedVault ||
+                !ReferenceEquals(store, _vaultStore) || !ReferenceEquals(guard, _syncGuard)) return;
+            if (_syncWarning != warning)
+            {
+                _syncWarning = warning;
+                RebuildFooter();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!_isQuitting && !_isLocked && _hasLoadedVault && ReferenceEquals(store, _vaultStore))
+            {
+                _syncWarning = $"Could not check vault synchronization: {ex.Message} Keep Nook open and preserve all vault files.";
+                RebuildFooter();
+            }
+        }
+        finally { _syncCheckInProgress = false; }
+    }
+
+    private void EnsureSyncSafeBeforeWrite(VaultDocument document)
+    {
+        _syncGuard.PullExternalUpdatesIfChanged(_vaultStore, document, _sessionKey);
+        _syncGuard.ScanAndMergeConflictCopies(_vaultStore, document, _sessionKey);
+    }
 
     private void LoadVaultIfNeeded()
     {
@@ -591,17 +725,21 @@ internal sealed partial class MainWindow : Window
         try
         {
             var doc = _vaultStore.LoadOrInitialize();
-            var purged = doc.PurgeExpiredTrash(30);
             _notes = doc.Notes;
             _quickLaunchItems = doc.QuickLaunchItems;
-            _syncGuard.RecordKnownDiskState(_vaultStore.VaultPath);
-            _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
             _hasLoadedVault = true;
+            _syncWarning = RecordAndInspectSyncWarning(_vaultStore, _syncGuard);
+            InvalidateVaultCaches();
+            _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
             CaptureSecretBaselines();
             _vaultError = null;
             _unlockError = null;
+            // Do not mutate the loaded document while a conflict is unresolved.
+            var purged = _syncWarning is null ? doc.PurgeExpiredTrash(30) : 0;
+            _purgedNoteIds.Clear();
+            _purgedNoteIds.AddRange(doc.PurgedNoteIds);
             if (purged > 0) ScheduleSave();
-            NotifyExpiringTokensIfNeeded();
+            try { NotifyExpiringTokensIfNeeded(); } catch { /* A changed header is reported by the sync check. */ }
             _ = RefreshEndpointHealthAsync();
         }
         catch (VaultStoreException ex) when (ex.Kind == VaultStoreErrorKind.RequiresMasterPassphrase)
@@ -611,7 +749,19 @@ internal sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            _vaultError = ex.Message;
+            _vaultError = $"Vault could not be loaded: {ex.Message} Preserve all vault files and resolve the problem before retrying.";
+            if (_hasLoadedVault)
+            {
+                // A decrypted document is already in memory: do not pretend it is locked.
+                _isLocked = false;
+                _lockBlockedBySaveFailure = true;
+                _lockSaveError = _vaultError;
+            }
+            else
+            {
+                _isLocked = true;
+                _unlockError = _vaultError;
+            }
         }
     }
 
@@ -634,21 +784,63 @@ internal sealed partial class MainWindow : Window
 
     private void LockNow()
     {
-        FlushSave();
+        if (_isLocked) return;
+        if (_isPresentingDialog)
+        {
+            // A modal operation can resume and mutate the vault after its nested dispatcher returns.
+            _lockDeferredByDialog = true;
+            _probeCts?.Cancel();
+            _revealedSecretIds.Clear();
+            RebuildAll();
+            try { _trayIcon?.ShowBalloonTip(5000, "Nook is not locked", "Close the open dialog so Nook can save and lock. Key material remains in memory.", Forms.ToolTipIcon.Warning); }
+            catch { }
+            return;
+        }
+        _lockDeferredByDialog = false;
+        if (!FlushSave())
+        {
+            // This privacy screen is not a lock: the key and edits remain in memory.
+            _lockBlockedBySaveFailure = true;
+            _lockSaveError = _vaultError;
+            _probeCts?.Cancel();
+            _revealedSecretIds.Clear();
+            _overlay = OverlayMode.None;
+            RebuildAll();
+            try
+            {
+                _trayIcon?.ShowBalloonTip(5000, "Nook could not lock",
+                    "Save failed. Changes and key material remain in memory. Open Nook to retry.", Forms.ToolTipIcon.Warning);
+            }
+            catch { }
+            return;
+        }
+
+        _lockBlockedBySaveFailure = false;
+        _lockSaveError = null;
         _probeCts?.Cancel();
         _endpointStatuses.Clear();
         _revealedSecretIds.Clear();
         _baselineSecretValues.Clear();
+        _baselineNoteSnapshots.Clear();
+        _undoPreviousNote = null;
+        _undoCreatedIds = null;
+        _smartBanner = null;
         _notes.Clear();
         _quickLaunchItems.Clear();
         _liveTotpBindings.Clear();
+        _cachedActiveNotes.Clear();
+        _cachedTrashedNotes.Clear();
         InvalidateVaultCaches();
         _selectedNoteId = null;
         _searchQuery = string.Empty;
         _sessionKey?.Wipe();
         _sessionKey = null;
+        if (_selectedKeyfileBytes is not null) CryptographicOperations.ZeroMemory(_selectedKeyfileBytes);
+        _selectedKeyfileBytes = null;
+        _selectedKeyfilePath = null;
         _hasLoadedVault = false;
         _isLocked = true;
+        _syncWarning = null;
         _overlay = OverlayMode.None;
         RebuildAll();
     }
@@ -663,49 +855,67 @@ internal sealed partial class MainWindow : Window
             return;
         }
 
-        try
+        if (_protectionMode == VaultProtectionMode.Passphrase)
         {
-            if (_protectionMode == VaultProtectionMode.Passphrase)
+            if (string.IsNullOrEmpty(passwordInput)) return;
+            (VaultDocument Document, VaultSessionKey Session) unlocked;
+            try
             {
-                if (string.IsNullOrEmpty(passwordInput)) return;
-                var unlocked = _vaultStore.UnlockWithPassphrase(passwordInput, _selectedKeyfileBytes ?? ReadOnlySpan<byte>.Empty);
-                _rateLimiter.RecordSuccess();
-                _sessionKey?.Dispose();
-                _sessionKey = unlocked.Session;
-                _notes = unlocked.Document.Notes;
-                _quickLaunchItems = unlocked.Document.QuickLaunchItems;
-                _syncGuard.RecordKnownDiskState(_vaultStore.VaultPath);
-                var conflict = _syncGuard.ScanAndMergeConflictCopies(_vaultStore, new VaultDocument { Notes = _notes, QuickLaunchItems = _quickLaunchItems }, _sessionKey);
-                if (conflict.DidMergeRemoteChanges)
-                {
-                    _notes = conflict.MergedDocument.Notes;
-                    _quickLaunchItems = conflict.MergedDocument.QuickLaunchItems;
-                    _smartBanner = $"🔄 Auto-merged {conflict.MergedConflictFiles.Count} cloud conflict copy(s)";
-                }
-                _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
-                _hasLoadedVault = true;
-                CaptureSecretBaselines();
-                NotifyExpiringTokensIfNeeded();
+                unlocked = _vaultStore.UnlockWithPassphrase(passwordInput, _selectedKeyfileBytes ?? ReadOnlySpan<byte>.Empty);
             }
-            else
+            catch (VaultCryptoException ex) when (ex.Kind == VaultCryptoErrorKind.InvalidPassphraseOrCorrupted)
             {
-                _hasLoadedVault = false;
-                LoadVaultIfNeeded();
+                var penalty = _rateLimiter.RecordFailure();
+                _unlockError = penalty > 0 ? $"{ex.Message} (locked {penalty}s)" : ex.Message;
+                RebuildMainContent();
+                return;
+            }
+            catch (Exception ex)
+            {
+                _unlockError = $"Could not open the vault: {ex.Message} Preserve all vault files and retry after resolving the problem.";
+                RebuildMainContent();
+                return;
             }
 
-            _isLocked = false;
-            _lastHiddenAt = null;
-            _unlockError = null;
-            _ = RefreshEndpointHealthAsync();
-            RebuildAll();
-            FocusSearchBox();
+            _rateLimiter.RecordSuccess();
+            _sessionKey?.Dispose();
+            _sessionKey = unlocked.Session;
+            _notes = unlocked.Document.Notes;
+            _quickLaunchItems = unlocked.Document.QuickLaunchItems;
+            _purgedNoteIds.Clear();
+            _purgedNoteIds.AddRange(unlocked.Document.PurgedNoteIds);
+            _hasLoadedVault = true;
+            try
+            {
+                _syncWarning = RecordAndInspectSyncWarning(_vaultStore, _syncGuard);
+                InvalidateVaultCaches();
+                _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
+                CaptureSecretBaselines();
+                _vaultError = null;
+                try { NotifyExpiringTokensIfNeeded(); } catch { /* A changed header is reported by the sync check. */ }
+            }
+            catch (Exception ex)
+            {
+                _isLocked = false;
+                _lockBlockedBySaveFailure = true;
+                _lockSaveError = _vaultError = $"The vault opened, but initialization failed: {ex.Message} Changes and key material remain in memory.";
+                RebuildAll();
+                return;
+            }
         }
-        catch (Exception ex)
+        else
         {
-            var penalty = _rateLimiter.RecordFailure();
-            _unlockError = penalty > 0 ? $"{ex.Message} (locked {penalty}s)" : ex.Message;
-            RebuildMainContent();
+            _hasLoadedVault = false;
+            LoadVaultIfNeeded();
+            if (!_hasLoadedVault || MustConcealVault) { RebuildAll(); return; }
         }
+
+        _isLocked = false;
+        _lastHiddenAt = null;
+        _unlockError = null;
+        _ = RefreshEndpointHealthAsync();
+        RebuildAll();
+        FocusSearchBox();
     }
 
     private void CaptureSecretBaselines()
@@ -755,6 +965,13 @@ internal sealed partial class MainWindow : Window
         }
     }
 
+    private VaultDocument CurrentVaultDocument() => new()
+    {
+        Notes = _notes,
+        QuickLaunchItems = _quickLaunchItems,
+        PurgedNoteIds = _purgedNoteIds.ToList()
+    };
+
     private void ScheduleSave()
     {
         if (!_hasLoadedVault) return;
@@ -762,26 +979,43 @@ internal sealed partial class MainWindow : Window
         _saveDebounceTimer.Start();
     }
 
-    private void FlushSave()
+    private bool FlushSave()
     {
         _saveDebounceTimer.Stop();
-        if (!_hasLoadedVault) return;
-        CommitPendingRotations();
+        if (!_hasLoadedVault)
+        {
+            if (_notes.Count == 0 && _quickLaunchItems.Count == 0) return true;
+            _vaultError = "The vault is not loaded, so the in-memory changes cannot be saved. Keep Nook open.";
+            RebuildFooter();
+            return false;
+        }
         try
         {
-            var merged = _syncGuard.SaveWithSyncMerge(_vaultStore, new VaultDocument { Notes = _notes, QuickLaunchItems = _quickLaunchItems }, _sessionKey);
+            var document = CurrentVaultDocument();
+            // Do not overwrite the primary while a conflict copy is unresolved. If
+            // only the primary changed, SaveWithSyncMerge preserves pending ciphertext.
+            _syncGuard.ScanAndMergeConflictCopies(_vaultStore, document, _sessionKey);
+            CommitPendingRotations();
+            var merged = _syncGuard.SaveWithSyncMerge(_vaultStore, document, _sessionKey);
             if (merged.DidMergeRemoteChanges)
             {
                 _notes = merged.MergedDocument.Notes;
                 _quickLaunchItems = merged.MergedDocument.QuickLaunchItems;
+                _purgedNoteIds.Clear();
+                _purgedNoteIds.AddRange(merged.MergedDocument.PurgedNoteIds);
                 _smartBanner = $"🔄 Sync merged remote changes (+{merged.AddedNotes} new, ~{merged.UpdatedNotes} updated)";
             }
+            var hadWarning = _vaultError is not null || _syncWarning is not null;
             _vaultError = null;
+            _syncWarning = null;
+            if (hadWarning) RebuildFooter();
+            return true;
         }
         catch (Exception ex)
         {
             _vaultError = ex.Message;
             RebuildFooter();
+            return false;
         }
     }
 
@@ -789,6 +1023,15 @@ internal sealed partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        if (MustConcealVault)
+        {
+            if (e.Key == Key.Escape) HidePanel(restoreFocus: true);
+            else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && e.Key == Key.L) LockNow();
+            else return; // Let the privacy-screen buttons receive normal keyboard input.
+            e.Handled = true;
+            return;
+        }
+
         if (_isRecordingHotKey)
         {
             HandleHotKeyRecordingKeyDown(e);
@@ -828,7 +1071,7 @@ internal sealed partial class MainWindow : Window
 
     private void PerformQuickPaste(bool keepOpen)
     {
-        if (_isLocked) return;
+        if (_isLocked || MustConcealVault) return;
         var note = SelectedNote ?? FilteredNotes.FirstOrDefault();
         if (note is null) return;
 
@@ -851,7 +1094,7 @@ internal sealed partial class MainWindow : Window
 
     private void CopySecretEntry(SecretEntry entry, bool forceRawSeed = false)
     {
-        if (string.IsNullOrEmpty(entry.Value)) return;
+        if (_isLocked || MustConcealVault || !_hasLoadedVault || string.IsNullOrEmpty(entry.Value)) return;
         var label = string.IsNullOrWhiteSpace(entry.Label) ? "Secret" : entry.Label;
         if (!forceRawSeed && TotpGenerator.SnapshotFor(entry) is { } snap)
         {
@@ -863,11 +1106,13 @@ internal sealed partial class MainWindow : Window
 
     private void CopyPrimarySecret()
     {
+        if (_isLocked || !_hasLoadedVault) return;
         if (SelectedNote?.BestMatchingSecret(_searchQuery) is { } s) CopySecretEntry(s);
     }
 
     private void CopyTotpSecret()
     {
+        if (_isLocked || !_hasLoadedVault) return;
         if (SelectedNote?.Secrets.FirstOrDefault(s => TotpGenerator.ConfigurationFor(s) is not null) is { } totp)
         {
             CopySecretEntry(totp);
@@ -876,7 +1121,7 @@ internal sealed partial class MainWindow : Window
 
     private void CreateNewNote(string? folder = null)
     {
-        if (_isLocked) return;
+        if (_isLocked || MustConcealVault) return;
         var now = DateTimeOffset.UtcNow;
         var note = new NoteItem
         {
@@ -900,7 +1145,7 @@ internal sealed partial class MainWindow : Window
 
     private async Task RefreshEndpointHealthAsync()
     {
-        if (!_hasLoadedVault || _isLocked) return;
+        if (!_hasLoadedVault || _isLocked || MustConcealVault) return;
         _probeCts?.Cancel();
         var cts = new CancellationTokenSource();
         _probeCts = cts;

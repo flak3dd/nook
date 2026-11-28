@@ -483,6 +483,7 @@ internal sealed partial class MainWindow : Window
                 {
                     return;
                 }
+                if (!_purgedNoteIds.Contains(note.Id)) _purgedNoteIds.Add(note.Id);
                 _notes.RemoveAll(x => x.Id == note.Id);
                 _smartBanner = $"Permanently deleted \"{note.Title}\"";
             }
@@ -1037,6 +1038,10 @@ internal sealed partial class MainWindow : Window
                 confirmLabel: "Empty Trash"))
         {
             return;
+        }
+        foreach (var id in _notes.Where(n => n.IsTrashed).Select(n => n.Id))
+        {
+            if (!_purgedNoteIds.Contains(id)) _purgedNoteIds.Add(id);
         }
         _notes.RemoveAll(n => n.IsTrashed);
         _isViewingTrash = false;

@@ -6,6 +6,8 @@ namespace Nook.Core.Security;
 public interface IMasterKeyStore
 {
     byte[] LoadOrCreateKey();
+    /// <summary>Returns the existing device key, or null. Never creates a key.</summary>
+    byte[]? TryLoadKey();
     void DeleteKey();
 }
 
@@ -32,19 +34,23 @@ public sealed class DpapiMasterKeyStore : IMasterKeyStore
         }
     }
 
+    public byte[]? TryLoadKey()
+    {
+        if (!File.Exists(_keyFilePath)) return null;
+        var encrypted = File.ReadAllBytes(_keyFilePath);
+        var key = UnprotectBytes(encrypted);
+        if (key.Length != 32)
+        {
+            CryptographicOperations.ZeroMemory(key);
+            throw new CryptographicException("Stored DPAPI master key had an unexpected length.");
+        }
+        return key;
+    }
+
     public byte[] LoadOrCreateKey()
     {
-        if (File.Exists(_keyFilePath))
-        {
-            var encrypted = File.ReadAllBytes(_keyFilePath);
-            var key = UnprotectBytes(encrypted);
-            if (key.Length != 32)
-            {
-                CryptographicOperations.ZeroMemory(key);
-                throw new CryptographicException("Stored DPAPI master key had an unexpected length.");
-            }
-            return key;
-        }
+        var existing = TryLoadKey();
+        if (existing is not null) return existing;
 
         var generated = RandomNumberGenerator.GetBytes(32);
         var dir = Path.GetDirectoryName(_keyFilePath);
@@ -192,6 +198,11 @@ public sealed class InMemoryMasterKeyStore : IMasterKeyStore
     public bool HasStoredKey
     {
         get { lock (_gate) return _key is not null; }
+    }
+
+    public byte[]? TryLoadKey()
+    {
+        lock (_gate) return _key?.ToArray();
     }
 
     public byte[] LoadOrCreateKey()

@@ -476,7 +476,7 @@ struct EnhancementsTests {
         #expect(limiter.remainingCooldownSeconds(now: t0) == 0)
     }
 
-    @Test("VaultSyncGuard auto-merges remote cloud edits & conflict copies; VaultHealthAuditor & Travel Vault filter cleanly")
+    @Test("VaultSyncGuard refuses unreadable or conflicting vaults; health audit and travel vault still filter cleanly")
     func syncGuardHealthAuditorAndTravelVault() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("nook-sync-test-\(UUID().uuidString)", isDirectory: true)
@@ -525,21 +525,27 @@ struct EnhancementsTests {
         let localNote = NoteItem(title: "Local Edit", folder: "personal", body: "from PC #1", createdAt: t0.addingTimeInterval(90), updatedAt: t0.addingTimeInterval(90))
         var pc1Doc = initialDoc
         pc1Doc.notes.append(localNote)
-        let mergeReport = try guardA.saveWithSyncMerge(store: store, document: pc1Doc, session: session)
-        #expect(mergeReport.didMergeRemoteChanges == true)
-        #expect(mergeReport.addedNotes == 1)
-        #expect(mergeReport.mergedDocument.notes.contains { $0.id == remoteNote.id })
-        #expect(mergeReport.mergedDocument.notes.contains { $0.id == localNote.id })
+        let preservedPrimary = try Data(contentsOf: store.vaultURL)
+        #expect(throws: VaultStoreError.self) {
+            _ = try guardA.saveWithSyncMerge(store: store, document: pc1Doc, session: session)
+        }
+        #expect(try Data(contentsOf: store.vaultURL) == preservedPrimary)
+        let pending = try FileManager.default.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains("conflict-local-") }
+        #expect(pending.count == 1)
+        let pendingDoc = try store.decryptRaw(try Data(contentsOf: pending[0]), session: session)
+        #expect(pendingDoc.notes.contains { $0.id == localNote.id })
+        #expect(!pendingDoc.notes.contains { $0.id == remoteNote.id })
 
-        // Simulate Dropbox conflict copy file
+        // Conflict copies are reported and left in place.
         let conflictNote = NoteItem(title: "Dropbox Conflict Note", folder: "work-trip", body: "rescued")
         let conflictURL = tempDir.appendingPathComponent("vault (Alice's conflicted copy).nook")
         let conflictBytes = try VaultCrypto().encrypt(VaultDocument(notes: [conflictNote]), using: session.key, header: session.header)
         try conflictBytes.write(to: conflictURL)
-        let conflictReport = try guardA.scanAndMergeConflictCopies(store: store, current: mergeReport.mergedDocument, session: session)
-        #expect(conflictReport.mergedConflictFiles.count == 1)
-        #expect(conflictReport.mergedDocument.notes.contains { $0.id == conflictNote.id })
-        #expect(!FileManager.default.fileExists(atPath: conflictURL.path))
+        #expect(throws: VaultStoreError.self) {
+            _ = try guardA.scanAndMergeConflictCopies(store: store, current: pc1Doc, session: session)
+        }
+        #expect(FileManager.default.fileExists(atPath: conflictURL.path))
 
         // Security Health Audit
         let report = VaultHealthAuditor.audit(notes: [noteWork, notePersonal], header: session.header, now: t0)
@@ -826,11 +832,23 @@ struct EnhancementsTests {
         try store.save(doc2, session: session)
         #expect(store.hasBackupVault == true)
 
-        // Simulate abrupt USB pull corrupting primary vault.nook to truncated garbage
+        // A truncated primary is not replaced by the backup, and the quarantine file is not reused.
+        let backupBytes = try Data(contentsOf: URL(fileURLWithPath: vaultURL.path + ".bak"))
         try Data("TRUNCATED".utf8).write(to: vaultURL, options: [.atomic])
-        let recovered = try store.unlockWithPassphrase("rolling-bak-pass-2026")
-        #expect(recovered.document.notes[0].title == "Certs")
-        #expect(FileManager.default.fileExists(atPath: vaultURL.path + ".corrupt"))
+        #expect(throws: VaultCryptoError.invalidHeader) {
+            _ = try store.unlockWithPassphrase("rolling-bak-pass-2026")
+        }
+        #expect(try Data(contentsOf: vaultURL) == Data("TRUNCATED".utf8))
+        #expect(try Data(contentsOf: URL(fileURLWithPath: vaultURL.path + ".bak")) == backupBytes)
+        let quarantines = try FileManager.default.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("vault.nook.corrupt-") }
+        #expect(quarantines.count == 1)
+        #expect(throws: VaultCryptoError.invalidHeader) {
+            _ = try store.unlockWithPassphrase("rolling-bak-pass-2026")
+        }
+        let quarantinesAfter = try FileManager.default.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("vault.nook.corrupt-") }
+        #expect(quarantinesAfter.count == 1)
 
         // Explicit session key wipe blocks subsequent use
         recovered.session.wipe()

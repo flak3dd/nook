@@ -17,6 +17,11 @@ public sealed class PortableZeroKeyStore : IMasterKeyStore
             VaultStoreErrorKind.RequiresMasterPassphrase,
             "Portable vaults use Zero-Key Master Password encryption so they work across any computer.");
 
+    public byte[]? TryLoadKey() =>
+        throw new VaultStoreException(
+            VaultStoreErrorKind.RequiresMasterPassphrase,
+            "Portable vaults use Zero-Key Master Password encryption so they work across any computer.");
+
     public void DeleteKey()
     {
         // Zero keys are stored on the host machine in Portable Mode.
