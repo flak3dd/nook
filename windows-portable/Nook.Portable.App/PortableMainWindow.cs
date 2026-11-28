@@ -780,7 +780,7 @@ internal sealed partial class PortableMainWindow : Window
                     });
 
                 case "list":
-                    NotifyCliAccess($"list ({activeProfile.Name})");
+                    NotifyCliAccess("list");
                     return PortableIpcResponse.Success(PortableIpcListProjection.Create(doc));
 
                 case "env":
@@ -788,7 +788,7 @@ internal sealed partial class PortableMainWindow : Window
                     if (string.IsNullOrWhiteSpace(req.Target)) return PortableIpcResponse.Failure("Missing target.");
                     var resolved = VaultStore.ResolveEnvironment(req.Target, doc);
                     if (resolved is null) return PortableIpcResponse.Failure($"Target '{req.Target}' not found.");
-                    NotifyCliAccess($"env {req.Target}");
+                    NotifyCliAccess("env");
                     return PortableIpcResponse.Success(resolved.Variables);
                 }
 
@@ -814,7 +814,7 @@ internal sealed partial class PortableMainWindow : Window
                         .FirstOrDefault(s => (string.IsNullOrWhiteSpace(req.Label) || s.Label.Contains(req.Label, StringComparison.OrdinalIgnoreCase)) && TotpGenerator.SnapshotFor(s) is not null);
                     if (entry is null || TotpGenerator.SnapshotFor(entry) is not { } snap)
                         return PortableIpcResponse.Failure($"No TOTP seed found in '{req.Target}'.");
-                    NotifyCliAccess($"totp {req.Target}");
+                    NotifyCliAccess("totp");
                     return PortableIpcResponse.Success(new { label = entry.Label, code = snap.Code, secondsRemaining = snap.SecondsRemaining });
                 }
 
@@ -829,7 +829,7 @@ internal sealed partial class PortableMainWindow : Window
                         category = n.Category.DisplayName(),
                         labels = n.Secrets.Select(s => s.Label).ToList()
                     }).ToList();
-                    NotifyCliAccess($"search '{q}'");
+                    NotifyCliAccess("search");
                     return PortableIpcResponse.Success(hits);
                 }
 
@@ -844,7 +844,7 @@ internal sealed partial class PortableMainWindow : Window
                         ? NoteExportFormat.PlainText
                         : NoteExportFormat.Markdown;
                     var rendered = NoteExporter.Render(note, fmt, req.Redact == true);
-                    NotifyCliAccess($"export-note '{note.Title}'");
+                    NotifyCliAccess("export-note");
                     return PortableIpcResponse.Success(new { title = note.Title, format = fmt.FileExtension(), content = rendered });
                 }
 
@@ -860,7 +860,7 @@ internal sealed partial class PortableMainWindow : Window
                     if (req.Redact == true && fmt == FolderExportFormat.DotEnv)
                         return PortableIpcResponse.Failure("Redacted dotenv exports are not supported; no data was exported.");
                     var rendered = NoteExporter.RenderFolderBundle(ActiveNotes, req.Target, fmt, req.Redact == true);
-                    NotifyCliAccess($"export-folder '{req.Target}'");
+                    NotifyCliAccess("export-folder");
                     return PortableIpcResponse.Success(new { folder = req.Target, format = fmt.FileExtension(), content = rendered });
                 }
 
@@ -869,7 +869,7 @@ internal sealed partial class PortableMainWindow : Window
                     if (string.IsNullOrWhiteSpace(req.Target)) return PortableIpcResponse.Failure("Missing folder name.");
                     var vars = VaultStore.ResolveEnvironment(req.Target, doc)?.Variables ?? new Dictionary<string, string>();
                     var rep = DotEnvDiffEngine.Diff(req.Target, vars, req.LocalContent ?? string.Empty);
-                    NotifyCliAccess($"diff-env '{req.Target}'");
+                    NotifyCliAccess("diff-env");
                     return PortableIpcResponse.Success(rep);
                 }
 
