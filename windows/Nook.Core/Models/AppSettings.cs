@@ -89,6 +89,15 @@ public sealed class VaultProfile
     };
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter<BackupVerificationState>))]
+public enum BackupVerificationState
+{
+    [JsonStringEnumMemberName("notCreated")] NotCreated,
+    [JsonStringEnumMemberName("createdNotTested")] CreatedNotTested,
+    [JsonStringEnumMemberName("restoreTested")] RestoreTested,
+    [JsonStringEnumMemberName("unknown")] Unknown
+}
+
 public sealed class AppSettings
 {
     public const string AppVersion = "1.1.0";
@@ -103,6 +112,9 @@ public sealed class AppSettings
     public bool QuickPasteAutoDismiss { get; set; } = true;
     public List<VaultProfile> VaultProfiles { get; set; } = [VaultProfile.CreateDefaultPrimary()];
     public Guid? ActiveProfileId { get; set; } = VaultProfile.DefaultPrimaryId;
+
+    [JsonPropertyName("backupVerification")]
+    public BackupVerificationState BackupVerification { get; set; } = BackupVerificationState.NotCreated;
 
     public VaultProfile EnsureActiveProfile()
     {

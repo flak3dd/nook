@@ -71,6 +71,11 @@ public final class VaultViewModel {
     public var vaultError: String?
     public var unlockError: String?
     public var protectionMode: VaultProtectionMode = .keychain
+    public var isPanelVisible = false
+    public var isSaving = false
+    public var hasUnsavedEdits = false
+    public var navigation: VaultNavigation = .all
+    public var narrowShowsDetail = false
     public var revealedSecretIDs: Set<UUID> = []
     public private(set) var vaultRevision: Int = 0
 
@@ -82,7 +87,7 @@ public final class VaultViewModel {
     public var onRequestDismissAndReturnFocus: (() -> Void)?
     public var onLockStateChanged: ((Bool) -> Void)?
 
-    private struct SmartSortUndoSnapshot {
+    struct SmartSortUndoSnapshot {
         let previousNote: NoteItem?
         let createdNoteIDs: [UUID]
         let folderName: String
@@ -114,29 +119,29 @@ public final class VaultViewModel {
     @ObservationIgnored private var cachedFilteredQuery: String = ""
     @ObservationIgnored private var cachedFilteredTrash: Bool = false
 
-    private var vaultStore: VaultStore
-    private let settingsStore: SettingsStore
-    private let hotKeyManager: GlobalHotKeyManager
-    private let biometricAuth: BiometricAuthManager
-    private let endpointProber = EndpointProbeService()
-    private var syncGuard = VaultSyncGuard()
-    private let rateLimiter = UnlockRateLimiter()
-    private var saveTask: Task<Void, Never>?
-    private var smartBannerTask: Task<Void, Never>?
-    private var probeTask: Task<Void, Never>?
+    var vaultStore: VaultStore
+    let settingsStore: SettingsStore
+    let hotKeyManager: GlobalHotKeyManager
+    let biometricAuth: BiometricAuthManager
+    let endpointProber = EndpointProbeService()
+    var syncGuard = VaultSyncGuard()
+    let rateLimiter = UnlockRateLimiter()
+    var saveTask: Task<Void, Never>?
+    var smartBannerTask: Task<Void, Never>?
+    var probeTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated(unsafe) var idleMonitorTask: Task<Void, Never>?
-    @ObservationIgnored private nonisolated(unsafe) var hiddenLockTask: Task<Void, Never>?
-    private var purgedNoteIDs: [UUID] = []
+    @ObservationIgnored nonisolated(unsafe) var hiddenLockTask: Task<Void, Never>?
+    var purgedNoteIDs: [UUID] = []
     @ObservationIgnored private nonisolated(unsafe) var syncDebounceTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated(unsafe) var vaultDirWatcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private nonisolated(unsafe) var watchedDirFD: CInt = -1
     @ObservationIgnored private nonisolated(unsafe) var appearanceObserver: NSObjectProtocol?
-    private var smartSortUndoSnapshot: SmartSortUndoSnapshot?
-    private var baselineSecretValues: [UUID: String] = [:]
-    private var baselineNoteSnapshots: [UUID: (title: String, body: String, folder: String?)] = [:]
-    private var sessionKey: VaultSessionKey?
-    private var lastHiddenDate: Date?
-    private var hasLoadedVault = false
+    var smartSortUndoSnapshot: SmartSortUndoSnapshot?
+    var baselineSecretValues: [UUID: String] = [:]
+    var baselineNoteSnapshots: [UUID: (title: String, body: String, folder: String?)] = [:]
+    var sessionKey: VaultSessionKey?
+    var lastHiddenDate: Date?
+    var hasLoadedVault = false
 
     deinit {
         idleMonitorTask?.cancel()
@@ -188,7 +193,7 @@ public final class VaultViewModel {
         }
     }
 
-    private func observeSystemAppearanceChanges() {
+    func observeSystemAppearanceChanges() {
         appearanceObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
             object: nil,
@@ -205,27 +210,31 @@ public final class VaultViewModel {
         }
     }
 
-    private func startIdleInactivityMonitor() {
+    func startIdleInactivityMonitor() {
         idleMonitorTask?.cancel()
         idleMonitorTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, let self else { break }
-                guard !self.isLocked, self.isLockAvailable else { continue }
-                let timeout = self.settings.autoLock.rawValue
-                guard timeout > 0 else { continue }
                 let idleSeconds = CGEventSource.secondsSinceLastEventType(
                     .combinedSessionState,
                     eventType: CGEventType(rawValue: ~0)!
                 )
-                if idleSeconds >= Double(timeout) {
+                if VaultLockPolicy.shouldLock(
+                    lockAvailable: self.isLockAvailable,
+                    autoLockSeconds: self.settings.autoLock.rawValue,
+                    panelVisible: self.isPanelVisible,
+                    hiddenAt: self.lastHiddenDate,
+                    now: Date(),
+                    systemIdleSeconds: idleSeconds
+                ) {
                     self.lockNow()
                 }
             }
         }
     }
 
-    private func startVaultFileWatcher() {
+    func startVaultFileWatcher() {
         stopVaultFileWatcher()
         let dirURL = vaultStore.vaultURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
@@ -243,7 +252,7 @@ public final class VaultViewModel {
         source.resume()
     }
 
-    private func stopVaultFileWatcher() {
+    func stopVaultFileWatcher() {
         syncDebounceTask?.cancel()
         syncDebounceTask = nil
         if let watcher = vaultDirWatcher {
@@ -256,7 +265,7 @@ public final class VaultViewModel {
         }
     }
 
-    private func scheduleExternalSyncPull() {
+    func scheduleExternalSyncPull() {
         guard hasLoadedVault, !isLocked else { return }
         syncDebounceTask?.cancel()
         syncDebounceTask = Task { @MainActor [weak self] in
@@ -324,6 +333,22 @@ public final class VaultViewModel {
 
     public var isLockAvailable: Bool {
         protectionMode == .passphrase || settings.requireBiometricUnlock
+    }
+
+    public var savePhase: VaultSavePhase {
+        VaultSavePhase.resolve(isSaving: isSaving, hasUnsavedEdits: hasUnsavedEdits, lastError: vaultError)
+    }
+
+    public var listedNotes: [NoteItem] {
+        notes
+            .filter { navigation.includes($0) && $0.matches(query: searchQuery) }
+            .sorted { lhs, rhs in
+                if navigation == .trash {
+                    return (lhs.deletedAt ?? .distantPast) > (rhs.deletedAt ?? .distantPast)
+                }
+                if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
+                return lhs.updatedAt > rhs.updatedAt
+            }
     }
 
     public var palette: PastelPalette {
@@ -434,118 +459,6 @@ public final class VaultViewModel {
             isLocked = true
         } catch {
             vaultError = error.localizedDescription
-        }
-    }
-
-    public func handlePanelWillShow() {
-        isSystemDarkMode = Self.detectSystemDarkMode()
-        hiddenLockTask?.cancel()
-        hiddenLockTask = nil
-        if isLockAvailable, let lastHiddenDate {
-            let timeout = settings.autoLock.rawValue
-            if timeout == 0 || (timeout > 0 && Date().timeIntervalSince(lastHiddenDate) >= Double(timeout)) {
-                lockNow()
-            }
-        }
-        if !isLocked {
-            loadVaultIfNeeded()
-            if selectedNote == nil || !filteredNotes.contains(where: { $0.id == selectedNoteID }) {
-                selectedNoteID = filteredNotes.first?.id
-            }
-            refreshEndpointHealth()
-            onRequestFocusSearch?()
-        }
-    }
-
-    public func handlePanelDidHide() {
-        flushSave()
-        revealedSecretIDs.removeAll()
-        isSettingsPresented = false
-        isSmartImportPresented = false
-        isSecurityHealthPresented = false
-        isRecordingHotKey = false
-        probeTask?.cancel()
-        lastHiddenDate = Date()
-        hiddenLockTask?.cancel()
-        let timeout = settings.autoLock.rawValue
-        if isLockAvailable && (timeout == 0 || settings.autoLock == .immediately) {
-            lockNow()
-        } else if isLockAvailable && timeout > 0 {
-            hiddenLockTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
-                guard !Task.isCancelled, let self, !self.isLocked, self.isLockAvailable else { return }
-                self.lockNow()
-            }
-        }
-    }
-
-    public func lockNow() {
-        guard flushSave() else { return }
-        stopVaultFileWatcher()
-        probeTask?.cancel()
-        probeTask = nil
-        endpointStatuses.removeAll()
-        revealedSecretIDs.removeAll()
-        baselineSecretValues.removeAll()
-        notes = []
-        quickLaunchItems = []
-        selectedNoteID = nil
-        searchQuery = ""
-        smartSortUndoSnapshot = nil
-        smartSortBanner = nil
-        smartBannerTask?.cancel()
-        sessionKey?.wipe()
-        sessionKey = nil
-        hasLoadedVault = false
-        unlockError = nil
-        isLocked = true
-    }
-
-    public func unlockWithBiometrics() async {
-        guard protectionMode == .keychain else { return }
-        isAuthenticatingBiometrics = true
-        defer { isAuthenticatingBiometrics = false }
-        let ok = await biometricAuth.authenticate()
-        if ok {
-            isLocked = false
-            lastHiddenDate = nil
-            loadVaultIfNeeded()
-            onRequestFocusSearch?()
-        }
-    }
-
-    @discardableResult
-    public func unlockWithPassphrase(_ passphrase: String) -> Bool {
-        let cooldown = rateLimiter.remainingCooldownSeconds()
-        if cooldown > 0 {
-            unlockError = "Too many failed attempts. Try again in \(cooldown)s."
-            return false
-        }
-        do {
-            let unlocked = try vaultStore.unlockWithPassphrase(passphrase, keyfileData: selectedKeyfileData)
-            rateLimiter.recordSuccess()
-            sessionKey = unlocked.session
-            currentVaultHeader = unlocked.session.header
-            notes = unlocked.document.notes
-            quickLaunchItems = unlocked.document.quickLaunchItems
-            purgedNoteIDs = unlocked.document.purgedNoteIDs
-            syncGuard.recordKnownDiskState(for: vaultStore.vaultURL)
-            noteSyncConflict(store: vaultStore, document: makeDocument(), session: unlocked.session)
-            selectedNoteID = filteredNotes.first?.id
-            hasLoadedVault = true
-            captureSecretBaselines()
-            isLocked = false
-            lastHiddenDate = nil
-            vaultError = nil
-            unlockError = nil
-            startVaultFileWatcher()
-            refreshEndpointHealth()
-            onRequestFocusSearch?()
-            return true
-        } catch {
-            let penalty = rateLimiter.recordFailure()
-            unlockError = penalty > 0 ? "\(error.localizedDescription) (locked \(penalty)s)" : error.localizedDescription
-            return false
         }
     }
 
@@ -692,34 +605,28 @@ public final class VaultViewModel {
         let data = try vaultStore.exportEncryptedBackup(document: doc, passphrase: passphrase)
         try data.write(to: url, options: [.atomic])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        updateSettings { settings in
+            if settings.backupVerification != .restoreTested {
+                settings.backupVerification = .createdNotTested
+            }
+        }
     }
 
     public func importEncryptedBackup(from url: URL, passphrase: String, replaceExisting: Bool) throws -> String {
         let data = try Data(contentsOf: url)
         let imported = try vaultStore.importEncryptedBackup(from: data, passphrase: passphrase)
 
-        if replaceExisting {
-            notes = imported.notes
-            quickLaunchItems = imported.quickLaunchItems
-            purgedNoteIDs = imported.purgedNoteIDs
+        let plan = VaultImportPlan.commit(current: makeDocument(), imported: imported, replaceExisting: replaceExisting)
+        notes = plan.document.notes
+        quickLaunchItems = plan.document.quickLaunchItems
+        purgedNoteIDs = plan.document.purgedNoteIDs
+        if replaceExisting || selectedNoteID == nil {
             selectedNoteID = filteredNotes.first?.id
-            captureSecretBaselines()
-            flushSave()
-            refreshEndpointHealth()
-            return "Restored \(imported.notes.count) notes and \(imported.quickLaunchItems.count) endpoints."
-        } else {
-            let summary = VaultStore.mergeBackup(current: makeDocument(), imported: imported)
-            notes = summary.document.notes
-            quickLaunchItems = summary.document.quickLaunchItems
-            purgedNoteIDs = summary.document.purgedNoteIDs
-            if selectedNoteID == nil {
-                selectedNoteID = filteredNotes.first?.id
-            }
-            captureSecretBaselines()
-            flushSave()
-            refreshEndpointHealth()
-            return "Merged \(summary.addedNotes) new notes, \(summary.updatedNotes) updated, and \(summary.addedEndpoints) endpoints."
         }
+        captureSecretBaselines()
+        flushSave()
+        refreshEndpointHealth()
+        return plan.message
     }
 
     // MARK: - Keyboard Quick-Paste (`Search -> Return`)
@@ -850,7 +757,7 @@ public final class VaultViewModel {
         ) { [weak self] in
             guard let self else { return }
             self.notes.removeAll { $0.id == id }
-            self.purgedNoteIDs.append(id)
+            self.purgedNoteIDs = VaultDocumentBuilder.recordingPurge(of: [id], into: self.purgedNoteIDs)
             self.baselineNoteSnapshots.removeValue(forKey: id)
             if self.selectedNoteID == id {
                 self.selectedNoteID = self.filteredNotes.first?.id
@@ -873,9 +780,7 @@ public final class VaultViewModel {
         ) { [weak self] in
             guard let self else { return }
             self.notes.removeAll { $0.isTrashed }
-            for id in trashedIDs where !self.purgedNoteIDs.contains(id) {
-                self.purgedNoteIDs.append(id)
-            }
+            self.purgedNoteIDs = VaultDocumentBuilder.recordingPurge(of: trashedIDs, into: self.purgedNoteIDs)
             for id in trashedIDs { self.baselineNoteSnapshots.removeValue(forKey: id) }
             if let sel = self.selectedNoteID, trashedIDs.contains(sel) {
                 self.selectedNoteID = self.filteredNotes.first?.id
@@ -1042,7 +947,7 @@ public final class VaultViewModel {
         copySecret(totpEntry)
     }
 
-    private func captureSecretBaselines() {
+    func captureSecretBaselines() {
         var map: [UUID: String] = [:]
         var noteSnaps: [UUID: (title: String, body: String, folder: String?)] = [:]
         for note in notes {
@@ -1058,7 +963,7 @@ public final class VaultViewModel {
         baselineNoteSnapshots = noteSnaps
     }
 
-    private func commitPendingSecretRotations() {
+    func commitPendingSecretRotations() {
         for nIdx in notes.indices {
             let noteID = notes[nIdx].id
             if let snap = baselineNoteSnapshots[noteID],
@@ -1301,7 +1206,7 @@ public final class VaultViewModel {
         smartCreateFromNote(note, rawText: note.body)
     }
 
-    private func smartCreateFromNote(_ note: NoteItem, rawText: String) {
+    func smartCreateFromNote(_ note: NoteItem, rawText: String) {
         let targetFolder = effectiveFolderName(for: note)
         _ = smartCreateFromPaste(
             rawText,
@@ -1483,7 +1388,7 @@ public final class VaultViewModel {
         smartSortUndoSnapshot = nil
     }
 
-    private func showSmartSortBanner(_ message: String) {
+    func showSmartSortBanner(_ message: String) {
         smartBannerTask?.cancel()
         smartSortBanner = message
         smartBannerTask = Task { @MainActor [weak self] in
@@ -1964,15 +1869,15 @@ public final class VaultViewModel {
         }
     }
 
-    private func makeDocument(notes: [NoteItem]? = nil, quickLaunch: [QuickLaunchItem]? = nil) -> VaultDocument {
-        VaultDocument(
+    func makeDocument(notes: [NoteItem]? = nil, quickLaunch: [QuickLaunchItem]? = nil) -> VaultDocument {
+        VaultDocumentBuilder.make(
             notes: notes ?? self.notes,
             quickLaunchItems: quickLaunch ?? quickLaunchItems,
             purgedNoteIDs: purgedNoteIDs
         )
     }
 
-    private func noteSyncConflict(store: VaultStore, document: VaultDocument, session: VaultSessionKey?) {
+    func noteSyncConflict(store: VaultStore, document: VaultDocument, session: VaultSessionKey?) {
         do {
             _ = try syncGuard.scanAndMergeConflictCopies(store: store, current: document, session: session)
         } catch {
@@ -1981,140 +1886,9 @@ public final class VaultViewModel {
         }
     }
 
-    private func persistSettings() {
+    func persistSettings() {
         settingsStore.save(settings)
         onSettingsChanged?(settings)
     }
 
-    // MARK: - Encrypted Persistence
-
-    private func scheduleSave() {
-        guard hasLoadedVault else { return }
-        saveTask?.cancel()
-        saveTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            self?.flushSave()
-        }
-    }
-
-    @discardableResult
-    public func flushSave() -> Bool {
-        saveTask?.cancel()
-        saveTask = nil
-        guard hasLoadedVault else { return true }
-        commitPendingSecretRotations()
-        do {
-            let report = try syncGuard.saveWithSyncMerge(
-                store: vaultStore,
-                document: makeDocument(),
-                session: sessionKey
-            )
-            if report.didMergeRemoteChanges {
-                notes = report.mergedDocument.notes
-                quickLaunchItems = report.mergedDocument.quickLaunchItems
-                purgedNoteIDs = report.mergedDocument.purgedNoteIDs
-                showSmartSortBanner("Cloud sync merged (+\(report.addedNotes) new, ~\(report.updatedNotes) updated)")
-            }
-            vaultError = nil
-            return true
-        } catch {
-            vaultError = error.localizedDescription
-            showSmartSortBanner("Saving paused. \(error.localizedDescription)")
-            return false
-        }
-    }
-
-    // MARK: - Quick Launch Dock & Live Health Probes
-
-    public func refreshEndpointHealth() {
-        guard hasLoadedVault, !isLocked else { return }
-        probeTask?.cancel()
-        let itemsSnapshot = quickLaunchItems
-        guard !itemsSnapshot.isEmpty else {
-            endpointStatuses.removeAll()
-            return
-        }
-
-        for item in itemsSnapshot {
-            endpointStatuses[item.id] = .checking
-        }
-
-        let prober = endpointProber
-        probeTask = Task { @MainActor [weak self] in
-            await withTaskGroup(of: (UUID, EndpointHealthStatus).self) { group in
-                for item in itemsSnapshot {
-                    group.addTask {
-                        let status = await prober.probe(item)
-                        return (item.id, status)
-                    }
-                }
-                for await (id, status) in group {
-                    guard !Task.isCancelled else { return }
-                    self?.endpointStatuses[id] = status
-                }
-            }
-        }
-    }
-
-    public func launchQuickLaunchShortcut(_ oneBasedIndex: Int) {
-        guard !isLocked, !isSettingsPresented, !isSmartImportPresented else { return }
-        let idx = oneBasedIndex - 1
-        guard quickLaunchItems.indices.contains(idx) else { return }
-        openQuickLaunch(quickLaunchItems[idx])
-    }
-
-    public func addQuickLaunch(_ item: QuickLaunchItem) {
-        guard hasLoadedVault else { return }
-        quickLaunchItems.append(item)
-        flushSave()
-        refreshEndpointHealth()
-    }
-
-    public func updateQuickLaunch(_ item: QuickLaunchItem) {
-        guard hasLoadedVault else { return }
-        guard let index = quickLaunchItems.firstIndex(where: { $0.id == item.id }) else { return }
-        quickLaunchItems[index] = item
-        flushSave()
-        refreshEndpointHealth()
-    }
-
-    public func setQuickLaunchColor(_ color: QuickLaunchColor?, for id: UUID) {
-        guard hasLoadedVault else { return }
-        guard let index = quickLaunchItems.firstIndex(where: { $0.id == id }) else { return }
-        quickLaunchItems[index].color = color
-        flushSave()
-    }
-
-    public func deleteQuickLaunch(_ item: QuickLaunchItem) {
-        deleteQuickLaunch(id: item.id)
-    }
-
-    public func deleteQuickLaunch(id: UUID) {
-        guard hasLoadedVault else { return }
-        quickLaunchItems.removeAll { $0.id == id }
-        endpointStatuses.removeValue(forKey: id)
-        flushSave()
-    }
-
-    public func moveQuickLaunch(id: UUID, offset: Int) {
-        guard hasLoadedVault else { return }
-        guard let index = quickLaunchItems.firstIndex(where: { $0.id == id }) else { return }
-        let target = index + offset
-        guard quickLaunchItems.indices.contains(target) else { return }
-        quickLaunchItems.swapAt(index, target)
-        flushSave()
-    }
-
-    public func openQuickLaunch(_ item: QuickLaunchItem) {
-        guard let url = item.resolvedURL else {
-            vaultError = "Enter a valid IP address or domain for “\(item.title)”."
-            return
-        }
-        NSWorkspace.shared.open(url)
-    }
-
-    public func copyQuickLaunchAddress(_ item: QuickLaunchItem) {
-        clipboardManager.copySecret(item.address, label: item.title, clearAfter: .off)
-    }
 }
