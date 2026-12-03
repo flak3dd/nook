@@ -501,6 +501,68 @@ public struct NoteItem: Identifiable, Codable, Equatable, Hashable, Sendable {
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: "\n")
     }
+
+    /// Resolves Quick-Paste (`⏎`) explicitly: copies only when a single target field is unambiguous;
+    /// otherwise returns `.ambiguous` with candidate fields so the UI can ask the user to choose.
+    public func resolveQuickPaste(for query: String) -> QuickPasteResolution {
+        let nonEmpty = secrets.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if nonEmpty.isEmpty {
+            let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmedBody.isEmpty ? .none : .noteBody
+        }
+        if nonEmpty.count == 1 {
+            return .confident(nonEmpty[0])
+        }
+
+        let tokens = query
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+
+        if !tokens.isEmpty {
+            var scored: [(entry: SecretEntry, score: Int)] = []
+            var bestScore = 0
+
+            for entry in nonEmpty {
+                let lowerLabel = entry.label.lowercased()
+                let normalizedWords = lowerLabel.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+                let isTOTP = TOTPGenerator.configuration(for: entry) != nil
+                var score = 0
+                for token in tokens {
+                    if lowerLabel == token || normalizedWords.contains(token) {
+                        score += 10
+                    } else if lowerLabel.contains(token) {
+                        score += 5
+                    } else if isTOTP && (token == "2fa" || token == "totp" || token == "otp" || token == "code") {
+                        score += 10
+                    }
+                }
+                scored.append((entry, score))
+                if score > bestScore {
+                    bestScore = score
+                }
+            }
+
+            if bestScore > 0 {
+                let topMatches = scored.filter { $0.score == bestScore }.map(\.entry)
+                if topMatches.count == 1 {
+                    return .confident(topMatches[0])
+                }
+                return .ambiguous(topMatches)
+            }
+        }
+
+        // Multiple populated fields exist and the query didn't pinpoint one specifically: ask instead of guessing.
+        return .ambiguous(nonEmpty)
+    }
+}
+
+/// Outcome of resolving what Quick-Paste (`Search → ⏎`) should copy for a note without guessing ambiguously.
+public enum QuickPasteResolution: Equatable, Sendable {
+    case confident(SecretEntry)
+    case ambiguous([SecretEntry])
+    case noteBody
+    case none
 }
 
 /// Analyzes credential hygiene across notes (reused passwords/tokens and expiring credentials).

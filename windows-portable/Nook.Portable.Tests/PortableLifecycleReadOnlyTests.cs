@@ -261,4 +261,63 @@ public sealed class PortableLifecycleReadOnlyTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void ReadOnlyPortableStore_AllowsInMemoryBackupVerification_WithoutWritingAnyFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"nook-ro-verify-{Guid.NewGuid():N}");
+        try
+        {
+            var ws = new PortableWorkspace(root);
+            var (doc, session) = ws.InitializeNewPortableVault("synthetic-passphrase", pbkdf2Iterations: 1_000, kdf: VaultKdfAlgorithm.Pbkdf2);
+            byte[] backupBytes;
+            using (session)
+            {
+                var rwStore = ws.CreateVaultStore();
+                backupBytes = rwStore.ExportEncryptedBackup(doc, "backup-verify-pw", iterations: 1_000, kdf: VaultKdfAlgorithm.Pbkdf2);
+            }
+
+            var before = SnapshotDirectory(ws.DataDirectory);
+            var roStore = ws.CreateVaultStore(readOnly: true);
+            var verified = roStore.VerifyEncryptedBackup(backupBytes, "backup-verify-pw");
+            Assert.Equal(doc.Notes.Count, verified.NoteCount);
+            Assert.Equal(doc.Notes.Count(n => !n.IsTrashed), verified.ActiveNoteCount);
+            Assert.Equal(doc.QuickLaunchItems.Count, verified.QuickLaunchCount);
+            Assert.Equal("NOOKv2 PBKDF2", verified.KdfName);
+            Assert.Equal(before, SnapshotDirectory(ws.DataDirectory));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SafeEjectProgressState_And_UsbDriveHelper_ReportBlockedOrNonWindowsHonestly()
+    {
+        var state = new SafeEjectProgressState();
+        Assert.Equal(4, state.AllStages.Count);
+        Assert.False(state.VaultIsLocked);
+        Assert.False(state.IsBlockedOnOsEject);
+
+        // Failure on stage 1 aborts before locking
+        state.FlushVault = new SafeEjectStageItem(1, "1. Flush vault", SafeEjectStageStatus.Failed, "Disk error");
+        Assert.True(state.IsAbortedBeforeLock);
+        Assert.False(state.VaultIsLocked);
+
+        // After stage 2 succeeds and stage 4 blocks, vault remains locked and retry/exit state is active
+        state.FlushVault = new SafeEjectStageItem(1, "1. Flush vault", SafeEjectStageStatus.Succeeded, "Flushed");
+        state.LockAndWipeKeys = new SafeEjectStageItem(2, "2. Lock & wipe keys", SafeEjectStageStatus.Succeeded, "Wiped");
+        state.CloseHandles = new SafeEjectStageItem(3, "3. Close handles", SafeEjectStageStatus.Succeeded, "Closed");
+        state.OsUsbEject = new SafeEjectStageItem(4, "4. OS USB Eject", SafeEjectStageStatus.Blocked, "Handle busy");
+        Assert.True(state.VaultIsLocked);
+        Assert.True(state.IsBlockedOnOsEject);
+        Assert.False(state.IsAbortedBeforeLock);
+
+        var result = UsbDriveHelper.TryEjectVolumeSynchronously('E');
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UsbEjectOutcomeKind.UnsupportedPlatform, result.Kind);
+        }
+    }
 }

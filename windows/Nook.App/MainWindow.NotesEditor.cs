@@ -38,178 +38,223 @@ namespace Nook.App;
 internal sealed partial class MainWindow : Window
 {
 
-    // MARK: - Split Sidebar + Note Editor
+    // MARK: - Responsive 3-Column Workspace (Navigation Rail | Item List | Detail)
 
-    private UIElement BuildNotesSplitCanvas()
+    private UIElement BuildWorkspaceCanvas()
     {
         var p = Palette;
+        var effectiveWidth = ActualWidth > 0 ? ActualWidth : Width;
+        _currentLayout = WorkspaceColumnLayoutHelper.ForWidth(effectiveWidth);
         var split = new Grid();
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(236) });
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        _sidebarHost = new Border { Child = BuildSidebar() };
-        Grid.SetColumn(_sidebarHost, 0);
-        split.Children.Add(_sidebarHost);
+        if (_currentLayout == WorkspaceColumnLayout.ThreeColumn)
+        {
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(258) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var divider = new Border { Background = BrushOf(p.Border, 0.65) };
-        Grid.SetColumn(divider, 1);
-        split.Children.Add(divider);
+            _railHost = new Border { Child = BuildNavigationRail() };
+            Grid.SetColumn(_railHost, 0);
+            split.Children.Add(_railHost);
 
-        _editorHost = new Border { Child = SelectedNote is { } note ? BuildNoteEditor(note) : BuildEmptyEditor() };
-        Grid.SetColumn(_editorHost, 2);
-        split.Children.Add(_editorHost);
+            var div1 = new Border { Background = BrushOf(p.Border, 0.65) };
+            Grid.SetColumn(div1, 1);
+            split.Children.Add(div1);
 
+            _listHost = new Border { Child = BuildItemList(showRailToggle: false) };
+            Grid.SetColumn(_listHost, 2);
+            split.Children.Add(_listHost);
+
+            var div2 = new Border { Background = BrushOf(p.Border, 0.65) };
+            Grid.SetColumn(div2, 3);
+            split.Children.Add(div2);
+
+            _editorHost = new Border { Child = BuildDetailContent(showBackButton: false) };
+            Grid.SetColumn(_editorHost, 4);
+            split.Children.Add(_editorHost);
+            return split;
+        }
+
+        if (_currentLayout == WorkspaceColumnLayout.ListAndDetail)
+        {
+            var col = 0;
+            if (_isRailDrawerOpen)
+            {
+                split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(182) });
+                split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+                _railHost = new Border { Child = BuildNavigationRail() };
+                Grid.SetColumn(_railHost, col++);
+                split.Children.Add(_railHost);
+
+                var railDiv = new Border { Background = BrushOf(p.Border, 0.65) };
+                Grid.SetColumn(railDiv, col++);
+                split.Children.Add(railDiv);
+            }
+
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(246) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            _listHost = new Border { Child = BuildItemList(showRailToggle: true) };
+            Grid.SetColumn(_listHost, col++);
+            split.Children.Add(_listHost);
+
+            var listDiv = new Border { Background = BrushOf(p.Border, 0.65) };
+            Grid.SetColumn(listDiv, col++);
+            split.Children.Add(listDiv);
+
+            _editorHost = new Border { Child = BuildDetailContent(showBackButton: false) };
+            Grid.SetColumn(_editorHost, col);
+            split.Children.Add(_editorHost);
+            return split;
+        }
+
+        // SinglePane (< 760px): switch cleanly between Results List (with optional collapsible rail) and Detail with Back button.
+        if (_narrowShowsDetail && SelectedNote is not null)
+        {
+            _editorHost = new Border { Child = BuildDetailContent(showBackButton: true) };
+            split.Children.Add(_editorHost);
+            return split;
+        }
+
+        if (_isRailDrawerOpen)
+        {
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(180) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            _railHost = new Border { Child = BuildNavigationRail() };
+            Grid.SetColumn(_railHost, 0);
+            split.Children.Add(_railHost);
+
+            var div = new Border { Background = BrushOf(p.Border, 0.65) };
+            Grid.SetColumn(div, 1);
+            split.Children.Add(div);
+
+            _listHost = new Border { Child = BuildItemList(showRailToggle: true) };
+            Grid.SetColumn(_listHost, 2);
+            split.Children.Add(_listHost);
+            return split;
+        }
+
+        _listHost = new Border { Child = BuildItemList(showRailToggle: true) };
+        split.Children.Add(_listHost);
         return split;
     }
 
-    private UIElement BuildSidebar()
+    private UIElement BuildDetailContent(bool showBackButton)
     {
         var p = Palette;
-        var reusedSet = ReusedSecretIds;
-        var container = new DockPanel { Background = BrushOf(p.SidebarBackground) };
+        var inner = SelectedNote is { } note ? BuildNoteEditor(note) : BuildEmptyEditor();
+        if (!showBackButton) return inner;
 
-        if (_isViewingTrash)
+        var dock = new DockPanel();
+        var backBar = new Border
         {
-            var trashBar = new DockPanel { Margin = new Thickness(10, 8, 10, 4) };
-            var rightTrash = new StackPanel { Orientation = WpfOrientation.Horizontal };
-            if (TrashedNotes.Count > 0)
-            {
-                rightTrash.Children.Add(MakePillButton("Empty", PastelColor.FromHex(0xFCE0E4), PastelColor.FromHex(0xB82638), EmptyTrash));
-            }
-            rightTrash.Children.Add(MakePillButton("Back", p.AccentSoft, p.Accent, () =>
-            {
-                _isViewingTrash = false;
-                _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
-                RebuildMainContent();
-            }));
-            DockPanel.SetDock(rightTrash, Dock.Right);
-            trashBar.Children.Add(rightTrash);
-            trashBar.Children.Add(new TextBlock { Text = "🗑 Trash (30d)", FontWeight = FontWeights.SemiBold, FontSize = 12, Foreground = BrushOf(p.PrimaryInk), VerticalAlignment = VerticalAlignment.Center });
-            DockPanel.SetDock(trashBar, Dock.Top);
-            container.Children.Add(trashBar);
+            Background = BrushOf(p.HeaderBackground, 0.9),
+            BorderBrush = BrushOf(p.Border, 0.6),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(12, 6, 12, 6)
+        };
+        var backBtn = MakePillButton("← Back to results", p.AccentSoft, p.Accent, () =>
+        {
+            _narrowShowsDetail = false;
+            RebuildMainContent();
+        });
+        backBtn.HorizontalAlignment = WpfHorizontalAlignment.Left;
+        backBar.Child = backBtn;
+        DockPanel.SetDock(backBar, Dock.Top);
+        dock.Children.Add(backBar);
+        dock.Children.Add(inner);
+        return dock;
+    }
+
+    private UIElement BuildNavigationRail()
+    {
+        var p = Palette;
+        var canAccessVault = !_isLocked && !MustConcealVault;
+        var dock = new DockPanel { Background = BrushOf(p.SidebarBackground) };
+
+        // Pinned top CTAs
+        var topStack = new StackPanel { Margin = new Thickness(9, 9, 9, 6) };
+        var newNoteBtn = SharedVaultUiBuilders.MakeProminentNoteButton(
+            "+ New Note",
+            EffectiveTheme,
+            p,
+            () => { _overlay = OverlayMode.None; CreateNewNote(); },
+            canAccessVault,
+            "New Note (Ctrl+N)");
+        newNoteBtn.Margin = new Thickness(0, 0, 0, 6);
+        newNoteBtn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+        topStack.Children.Add(newNoteBtn);
+
+        var newFolderBtn = SharedVaultUiBuilders.MakeProminentFolderButton(
+            "+ Folder",
+            p,
+            PromptCreateFolder,
+            canAccessVault,
+            "New Folder (Ctrl+Shift+F)");
+        newFolderBtn.Margin = new Thickness(0, 0, 0, 6);
+        newFolderBtn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+        topStack.Children.Add(newFolderBtn);
+
+        topStack.Children.Add(new Border { Height = 1, Background = BrushOf(p.Border, 0.55), Margin = new Thickness(0, 2, 0, 4) });
+        topStack.Children.Add(BuildRailNavButton("All items", "📥", ActiveNotes.Count, VaultNavigation.All));
+        topStack.Children.Add(BuildRailNavButton("Favorites", "📌", ActiveNotes.Count(n => n.IsPinned), VaultNavigation.Favorites));
+
+        // Folders header with inline + Add button
+        var folderHdr = new DockPanel { Margin = new Thickness(2, 8, 2, 4) };
+        var addFolderChip = MakePillButton("+ Add", p.AccentSoft, p.Accent, PromptCreateFolder);
+        addFolderChip.IsEnabled = canAccessVault;
+        addFolderChip.Padding = new Thickness(7, 2, 7, 2);
+        addFolderChip.FontSize = 10.5;
+        addFolderChip.Margin = new Thickness(0);
+        addFolderChip.ToolTip = "New Folder (Ctrl+Shift+F)";
+        DockPanel.SetDock(addFolderChip, Dock.Right);
+        folderHdr.Children.Add(addFolderChip);
+        folderHdr.Children.Add(new TextBlock
+        {
+            Text = "Folders",
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = BrushOf(p.SecondaryInk),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        topStack.Children.Add(folderHdr);
+
+        DockPanel.SetDock(topStack, Dock.Top);
+        dock.Children.Add(topStack);
+
+        // Pinned bottom Trash section
+        var trashWrap = new StackPanel { Margin = new Thickness(9, 4, 9, 9) };
+        trashWrap.Children.Add(new Border { Height = 1, Background = BrushOf(p.Border, 0.5), Margin = new Thickness(0, 0, 0, 5) });
+        trashWrap.Children.Add(BuildRailNavButton("Trash", "🗑", TrashedNotes.Count, VaultNavigation.Trash));
+        DockPanel.SetDock(trashWrap, Dock.Bottom);
+        dock.Children.Add(trashWrap);
+
+        // Scrollable folders list
+        var foldersStack = new StackPanel { Margin = new Thickness(9, 0, 9, 4) };
+        var folders = AllFolderNames;
+        if (folders.Count == 0)
+        {
+            var emptyFolderBtn = MakePillButton("+ Add your first folder", p.AccentSoft, p.Accent, PromptCreateFolder);
+            emptyFolderBtn.IsEnabled = canAccessVault;
+            emptyFolderBtn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+            emptyFolderBtn.Margin = new Thickness(0, 4, 0, 4);
+            foldersStack.Children.Add(emptyFolderBtn);
         }
         else
         {
-            var createBar = new Grid { Margin = new Thickness(10, 9, 10, 7) };
-            createBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            createBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
-            createBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var addNoteBtn = SharedVaultUiBuilders.MakeProminentNoteButton(
-                "+ New Note",
-                EffectiveTheme,
-                p,
-                () => { _overlay = OverlayMode.None; CreateNewNote(); },
-                !_isLocked && !MustConcealVault,
-                "New Note (Ctrl+N)");
-            addNoteBtn.Margin = new Thickness(0);
-            addNoteBtn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
-            Grid.SetColumn(addNoteBtn, 0);
-            createBar.Children.Add(addNoteBtn);
-
-            var addFolderBtn = SharedVaultUiBuilders.MakeProminentFolderButton(
-                "+ Folder",
-                p,
-                PromptCreateFolder,
-                !_isLocked && !MustConcealVault,
-                "New Folder (Ctrl+Shift+F)");
-            addFolderBtn.Margin = new Thickness(0);
-            Grid.SetColumn(addFolderBtn, 2);
-            createBar.Children.Add(addFolderBtn);
-
-            DockPanel.SetDock(createBar, Dock.Top);
-            container.Children.Add(createBar);
-
-            var createDivider = new Border { Height = 1, Background = BrushOf(p.Border, 0.5) };
-            DockPanel.SetDock(createDivider, Dock.Top);
-            container.Children.Add(createDivider);
-        }
-
-        if (TrashedNotes.Count > 0 || _isViewingTrash)
-        {
-            var trashToggle = MakePillButton(
-                _isViewingTrash ? $"← Active Notes ({ActiveNotes.Count})" : $"🗑 Trash ({TrashedNotes.Count})",
-                _isViewingTrash ? p.AccentSoft : p.IdleCard,
-                _isViewingTrash ? p.Accent : p.SecondaryInk,
-                () =>
-                {
-                    _isViewingTrash = !_isViewingTrash;
-                    _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
-                    RebuildMainContent();
-                });
-            trashToggle.Margin = new Thickness(10, 4, 10, 8);
-            DockPanel.SetDock(trashToggle, Dock.Bottom);
-            container.Children.Add(trashToggle);
-        }
-
-        var listStack = new StackPanel { Margin = new Thickness(10) };
-
-        var filtered = FilteredNotes;
-        if (filtered.Count == 0)
-        {
-            listStack.Children.Add(new TextBlock
+            foreach (var folder in folders)
             {
-                Text = _isViewingTrash ? "Trash is empty" : "No matching notes",
-                Foreground = BrushOf(p.SecondaryInk),
-                HorizontalAlignment = WpfHorizontalAlignment.Center,
-                Margin = new Thickness(0, 36, 0, 8)
-            });
-        }
-        else if (_isViewingTrash)
-        {
-            foreach (var trashed in filtered)
-            {
-                listStack.Children.Add(BuildSidebarNoteCard(trashed, reusedSet));
-            }
-        }
-        else
-        {
-            foreach (var unfiled in filtered.Where(n => n.NormalizedFolder is null))
-            {
-                listStack.Children.Add(BuildSidebarNoteCard(unfiled, reusedSet));
-            }
-
-            var folderGroups = filtered
-                .Where(n => n.NormalizedFolder is not null)
-                .GroupBy(n => n.NormalizedFolder!, StringComparer.OrdinalIgnoreCase)
-                .OrderByDescending(g => g.Any(x => x.IsPinned))
-                .ThenByDescending(g => g.Max(x => x.UpdatedAt))
-                .ToList();
-
-            foreach (var grp in folderGroups)
-            {
-                var expanded = !string.IsNullOrWhiteSpace(_searchQuery) || !_collapsedFolders.Contains(grp.Key);
-                var header = new Border
-                {
-                    Background = BrushOf(p.HeaderBackground, 0.8),
-                    CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(8, 5, 8, 5),
-                    Margin = new Thickness(0, 6, 0, 4),
-                    Cursor = WpfCursors.Hand
-                };
-                var hRow = new DockPanel();
-                hRow.Children.Add(new TextBlock
-                {
-                    Text = $"{(expanded ? "▾" : "▸")} 📁 {grp.Key}",
-                    FontWeight = FontWeights.SemiBold,
-                    FontSize = 12,
-                    Foreground = BrushOf(p.PrimaryInk)
-                });
-                var countBadge = MakePill(grp.Count().ToString(), p.AccentSoft, p.Accent);
-                DockPanel.SetDock(countBadge, Dock.Right);
-                hRow.Children.Add(countBadge);
-                header.Child = hRow;
-
-                var folderName = grp.Key;
-                header.MouseLeftButtonUp += (_, _) =>
-                {
-                    if (!_collapsedFolders.Add(folderName)) _collapsedFolders.Remove(folderName);
-                    RebuildMainContent();
-                };
-
+                var folderName = folder;
+                var count = ActiveNotes.Count(n => string.Equals(n.NormalizedFolder, folderName, StringComparison.OrdinalIgnoreCase));
+                var btn = BuildRailNavButton(folderName, "📁", count, VaultNavigation.ForFolder(folderName));
                 var ctx = new WpfContextMenu();
                 AddMenuItem(ctx, $"New Note in '{folderName}'", () => CreateNewNote(folderName));
+                AddMenuItem(ctx, "Rename Folder…", () => RenameFolder(folderName));
                 AddMenuItem(ctx, "Open Terminal Shell with Folder Env", () => LaunchFolderTerminal(folderName));
                 AddMenuItem(ctx, "Diff Against Local .env…", () => { _diffFolder = folderName; OpenSmartImportTab(SmartImportTab.EnvDiff); });
                 ctx.Items.Add(new Separator());
@@ -227,139 +272,281 @@ internal sealed partial class MainWindow : Window
                         n.IsPinned = false;
                         n.UpdatedAt = now;
                     }
+                    if (_navigation == VaultNavigation.ForFolder(folderName)) _navigation = VaultNavigation.All;
+                    InvalidateVaultCaches();
                     if (SelectedNote is null || SelectedNote.IsTrashed) _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
                     ScheduleSave();
                     _smartBanner = $"Moved folder '{folderName}' to Trash";
                     RebuildAll();
                 });
-                header.ContextMenu = ctx;
-                listStack.Children.Add(header);
+                btn.ContextMenu = ctx;
+                foldersStack.Children.Add(btn);
+            }
+        }
 
-                if (expanded)
+        dock.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = foldersStack });
+        return dock;
+    }
+
+    private Border BuildRailNavButton(string title, string icon, int count, VaultNavigation target)
+    {
+        var p = Palette;
+        var selected = _navigation == target;
+        var row = new DockPanel();
+        if (count > 0)
+        {
+            var badge = new TextBlock
+            {
+                Text = count.ToString(),
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = BrushOf(selected ? p.Accent : p.SecondaryInk),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0)
+            };
+            DockPanel.SetDock(badge, Dock.Right);
+            row.Children.Add(badge);
+        }
+        row.Children.Add(new TextBlock
+        {
+            Text = $"{icon} {title}",
+            FontSize = 12,
+            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = BrushOf(selected ? p.Accent : p.PrimaryInk),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var border = new Border
+        {
+            Background = selected ? BrushOf(p.SelectedCard) : WpfBrushes.Transparent,
+            BorderBrush = selected ? BrushOf(p.Border, 0.8) : WpfBrushes.Transparent,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(8, 6, 8, 6),
+            Margin = new Thickness(0, 1, 0, 1),
+            Cursor = WpfCursors.Hand,
+            Child = row
+        };
+        border.MouseLeftButtonUp += (_, _) =>
+        {
+            FlushSave();
+            _navigation = target;
+            _narrowShowsDetail = false;
+            if (_currentLayout != WorkspaceColumnLayout.ThreeColumn) _isRailDrawerOpen = false;
+            var matches = FilteredNotes;
+            if (_selectedNoteId is null || matches.All(n => n.Id != _selectedNoteId))
+            {
+                _selectedNoteId = matches.FirstOrDefault()?.Id;
+            }
+            UpdateQuickPasteChip();
+            RebuildMainContent();
+        };
+        return border;
+    }
+
+    private UIElement BuildItemList(bool showRailToggle)
+    {
+        var p = Palette;
+        var reusedSet = ReusedSecretIds;
+        var filtered = FilteredNotes;
+        var canAccessVault = !_isLocked && !MustConcealVault;
+        var container = new DockPanel { Background = BrushOf(p.WindowBackground, 0.72) };
+
+        // Top section bar: [☰] Section Heading + Count + Sort + (+ Note / Empty Trash)
+        var topBlock = new StackPanel();
+        var headerBar = new DockPanel { Margin = new Thickness(10, 8, 10, 5) };
+
+        var rightControls = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (IsViewingTrash)
+        {
+            if (TrashedNotes.Count > 0)
+            {
+                var emptyBtn = MakePillButton("Empty Trash", PastelColor.FromHex(0xFCE0E4), PastelColor.FromHex(0x9E1E2E), EmptyTrash);
+                emptyBtn.Padding = new Thickness(8, 3, 8, 3);
+                rightControls.Children.Add(emptyBtn);
+            }
+        }
+        else
+        {
+            var addBtn = MakePillButton("+ Note", p.Accent, SharedVaultUiBuilders.AccentForegroundFor(EffectiveTheme, p), () => CreateNewNote());
+            addBtn.IsEnabled = canAccessVault;
+            addBtn.BorderBrush = BrushOf(p.Accent);
+            addBtn.Padding = new Thickness(8, 3, 8, 3);
+            addBtn.ToolTip = $"New Note in {_navigation.DisplayTitle} (Ctrl+N)";
+            rightControls.Children.Add(addBtn);
+        }
+        DockPanel.SetDock(rightControls, Dock.Right);
+        headerBar.Children.Add(rightControls);
+
+        var leftHeader = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (showRailToggle)
+        {
+            var railBtn = MakePillButton("☰", _isRailDrawerOpen ? p.AccentSoft : p.IdleCard, _isRailDrawerOpen ? p.Accent : p.PrimaryInk, () =>
+            {
+                _isRailDrawerOpen = !_isRailDrawerOpen;
+                RebuildMainContent();
+            });
+            railBtn.Padding = new Thickness(7, 2.5, 7, 2.5);
+            railBtn.Margin = new Thickness(0, 0, 6, 0);
+            railBtn.ToolTip = "Toggle Folders & Sections Rail";
+            leftHeader.Children.Add(railBtn);
+        }
+        leftHeader.Children.Add(new TextBlock
+        {
+            Text = _navigation.DisplayTitle,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13,
+            Foreground = BrushOf(p.PrimaryInk),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 128,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        leftHeader.Children.Add(MakePill(filtered.Count.ToString(), p.IdleCard, p.SecondaryInk, mono: true));
+        headerBar.Children.Add(leftHeader);
+        topBlock.Children.Add(headerBar);
+
+        // Sort & Filter strip (for non-trash views)
+        if (!IsViewingTrash)
+        {
+            var filterDock = new DockPanel { Margin = new Thickness(10, 0, 10, 7) };
+
+            WpfButton? sortBtn = null;
+            sortBtn = MakePillButton($"↕ {_sortOrder.DisplayName()} ▾", p.IdleCard, p.SecondaryInk, () =>
+            {
+                if (sortBtn is null) return;
+                var menu = new WpfContextMenu();
+                foreach (var order in Enum.GetValues<NoteListSortOrder>())
                 {
-                    foreach (var n in grp)
+                    var opt = order;
+                    AddMenuItem(menu, (_sortOrder == opt ? "✓ " : "   ") + opt.DisplayName(), () =>
                     {
-                        var card = BuildSidebarNoteCard(n, reusedSet);
-                        card.Margin = new Thickness(10, 0, 0, 5);
-                        listStack.Children.Add(card);
-                    }
+                        _sortOrder = opt;
+                        RebuildMainContent();
+                    });
                 }
+                menu.PlacementTarget = sortBtn;
+                menu.IsOpen = true;
+            });
+            sortBtn.Padding = new Thickness(7, 2, 7, 2);
+            sortBtn.FontSize = 10.5;
+            sortBtn.Margin = new Thickness(4, 0, 0, 0);
+            sortBtn.ToolTip = "Sort items";
+            DockPanel.SetDock(sortBtn, Dock.Right);
+            filterDock.Children.Add(sortBtn);
+
+            var chips = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            foreach (var f in Enum.GetValues<NoteListFilter>())
+            {
+                var opt = f;
+                var active = _listFilter == opt;
+                var chip = MakePillButton(
+                    opt.DisplayName(),
+                    active ? p.AccentSoft : p.IdleCard,
+                    active ? p.Accent : p.SecondaryInk,
+                    () =>
+                    {
+                        _listFilter = opt;
+                        var m = FilteredNotes;
+                        if (_selectedNoteId is null || m.All(n => n.Id != _selectedNoteId))
+                        {
+                            _selectedNoteId = m.FirstOrDefault()?.Id;
+                        }
+                        RebuildMainContent();
+                    });
+                chip.Padding = new Thickness(6.5, 2, 6.5, 2);
+                chip.FontSize = 10;
+                chip.Margin = new Thickness(0, 0, 3, 2);
+                chips.Children.Add(chip);
+            }
+            filterDock.Children.Add(chips);
+            topBlock.Children.Add(filterDock);
+        }
+
+        topBlock.Children.Add(new Border { Height = 1, Background = BrushOf(p.Border, 0.5) });
+        DockPanel.SetDock(topBlock, Dock.Top);
+        container.Children.Add(topBlock);
+
+        var listStack = new StackPanel { Margin = new Thickness(9) };
+        if (filtered.Count == 0)
+        {
+            var empty = new StackPanel { Margin = new Thickness(8, 28, 8, 12), HorizontalAlignment = WpfHorizontalAlignment.Center };
+            empty.Children.Add(new TextBlock
+            {
+                Text = IsViewingTrash
+                    ? "Trash is empty"
+                    : (!string.IsNullOrWhiteSpace(_searchQuery) || _listFilter != NoteListFilter.All ? "No matching items" : "No items yet"),
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                Foreground = BrushOf(p.PrimaryInk),
+                HorizontalAlignment = WpfHorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+            empty.Children.Add(new TextBlock
+            {
+                Text = IsViewingTrash
+                    ? "Deleted notes stay here for 30 days."
+                    : (!string.IsNullOrWhiteSpace(_searchQuery) || _listFilter != NoteListFilter.All
+                        ? "Try clearing your search or filter chip."
+                        : "Create a note or organize with a folder."),
+                FontSize = 11.2,
+                Foreground = BrushOf(p.SecondaryInk),
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
+            if (!string.IsNullOrWhiteSpace(_searchQuery) || _listFilter != NoteListFilter.All)
+            {
+                var resetBtn = MakePillButton("Clear search & filter", p.AccentSoft, p.Accent, () =>
+                {
+                    _searchQuery = string.Empty;
+                    _listFilter = NoteListFilter.All;
+                    _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
+                    RebuildAll();
+                });
+                resetBtn.HorizontalAlignment = WpfHorizontalAlignment.Center;
+                empty.Children.Add(resetBtn);
+            }
+            else if (!IsViewingTrash && canAccessVault)
+            {
+                var ctaBtn = SharedVaultUiBuilders.MakeProminentNoteButton("+ New Note", EffectiveTheme, p, () => CreateNewNote(), true);
+                ctaBtn.HorizontalAlignment = WpfHorizontalAlignment.Center;
+                empty.Children.Add(ctaBtn);
+            }
+            listStack.Children.Add(empty);
+        }
+        else
+        {
+            var showFolderChip = _navigation.Kind != VaultNavigationKind.Folder;
+            foreach (var note in filtered)
+            {
+                var current = note;
+                var card = SharedVaultUiBuilders.BuildRichNoteCard(
+                    current,
+                    selected: current.Id == _selectedNoteId,
+                    showFolderChip: showFolderChip,
+                    reusedSet: reusedSet,
+                    theme: EffectiveTheme,
+                    p: p,
+                    uiFont: UiFont,
+                    monoFont: MonoFont,
+                    onSelect: () =>
+                    {
+                        FlushSave();
+                        _selectedNoteId = current.Id;
+                        _narrowShowsDetail = true;
+                        _revealedSecretIds.Clear();
+                        CaptureSecretBaselines();
+                        UpdateQuickPasteChip();
+                        RebuildMainContent();
+                    },
+                    contextMenu: BuildNoteExportContextMenu(current));
+                listStack.Children.Add(card);
             }
         }
 
         container.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = listStack });
         return container;
-    }
-
-    private Border BuildSidebarNoteCard(NoteItem note, HashSet<Guid> reusedSet)
-    {
-        var p = Palette;
-        var selected = note.Id == _selectedNoteId;
-        var card = new Border
-        {
-            Background = BrushOf(selected ? p.SelectedCard : p.IdleCard),
-            BorderBrush = BrushOf(p.Border, selected ? 1.0 : 0.55),
-            BorderThickness = new Thickness(selected ? 1.3 : 1.0),
-            CornerRadius = new CornerRadius(10),
-            Margin = new Thickness(0, 0, 0, 5),
-            Cursor = WpfCursors.Hand
-        };
-
-        var vStack = new StackPanel { Margin = new Thickness(11, 7, 9, 7) };
-        var titleRow = new DockPanel();
-
-        if (note.Secrets.Any(s => TotpGenerator.ConfigurationFor(s) is not null))
-        {
-            var totpPill = MakePill("2FA", p.AccentSoft, p.Accent, mono: true);
-            DockPanel.SetDock(totpPill, Dock.Right);
-            titleRow.Children.Add(totpPill);
-        }
-
-        titleRow.Children.Add(new TextBlock
-        {
-            Text = (note.IsPinned ? "📌 " : "") + (string.IsNullOrWhiteSpace(note.Title) ? "Untitled Note" : note.Title),
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 12.5,
-            Foreground = BrushOf(p.PrimaryInk),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        vStack.Children.Add(titleRow);
-
-        // Category capsule + secret-count summary
-        var (catDot, catBadgeBg) = note.Category.CategoryStyle();
-        var subRow = new StackPanel { Orientation = WpfOrientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
-        subRow.Children.Add(new Border
-        {
-            Background = BrushOf(catBadgeBg, EffectiveTheme.IsDark() ? 0.28 : 1.0),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(6, 1, 6, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = note.Category.DisplayName(),
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = BrushOf(catDot)
-            }
-        });
-        var populatedCount = note.Secrets.Count(s => !string.IsNullOrWhiteSpace(s.Value));
-        var summaryText = note.Secrets.Count > 0
-            ? $" · {populatedCount}/{note.Secrets.Count} secret{(note.Secrets.Count == 1 ? "" : "s")}"
-            : (note.Mode == NoteMode.CredentialPaste ? " · Credential Paste" : "");
-        if (summaryText.Length > 0)
-        {
-            subRow.Children.Add(new TextBlock
-            {
-                Text = summaryText,
-                FontSize = 11,
-                Foreground = BrushOf(p.SecondaryInk),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-        }
-        vStack.Children.Add(subRow);
-
-        var hasReused = note.Secrets.Any(s => reusedSet.Contains(s.Id));
-        var urgent = note.UrgentExpiryState();
-        if (hasReused || urgent is not null)
-        {
-            var badges = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
-            if (urgent is { } ex)
-            {
-                var bg = ex.Kind == SecretExpiryKind.Expired ? PastelColor.FromHex(0xFCE0E4) : PastelColor.FromHex(0xFDEFD4);
-                var fg = ex.Kind == SecretExpiryKind.Expired ? PastelColor.FromHex(0xB82638) : PastelColor.FromHex(0xA86012);
-                badges.Children.Add(MakePill(ex.BadgeLabel, bg, fg));
-            }
-            if (hasReused)
-            {
-                badges.Children.Add(MakePill("Reused", PastelColor.FromHex(0xEFE0FA), PastelColor.FromHex(0x8842A8)));
-            }
-            vStack.Children.Add(badges);
-        }
-
-        // Category-colored left stripe carries the category identity at a glance.
-        var stripe = new Border
-        {
-            Width = 3.5,
-            Background = BrushOf(catDot),
-            HorizontalAlignment = WpfHorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            CornerRadius = new CornerRadius(8, 0, 0, 8)
-        };
-        var contentGrid = new Grid();
-        contentGrid.Children.Add(vStack);
-        contentGrid.Children.Add(stripe);
-        card.Child = contentGrid;
-        card.MouseLeftButtonUp += (_, _) =>
-        {
-            FlushSave();
-            _selectedNoteId = note.Id;
-            _revealedSecretIds.Clear();
-            CaptureSecretBaselines();
-            UpdateQuickPasteChip();
-            RebuildMainContent();
-        };
-        card.ContextMenu = BuildNoteExportContextMenu(note);
-        return card;
     }
 
     private WpfContextMenu BuildNoteExportContextMenu(NoteItem note) =>
@@ -1099,7 +1286,7 @@ internal sealed partial class MainWindow : Window
             if (!_purgedNoteIds.Contains(id)) _purgedNoteIds.Add(id);
         }
         _notes.RemoveAll(n => n.IsTrashed);
-        _isViewingTrash = false;
+        _navigation = VaultNavigation.All;
         _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
         FlushSave();
         _smartBanner = $"Permanently emptied {count} trashed note(s)";
@@ -1299,7 +1486,7 @@ internal sealed partial class MainWindow : Window
         var active = _settings.EnsureActiveProfile();
         var note = DevCryptoToolkit.MakeSshKeyNote("Ed25519 SSH Key", folder, $"nook-{active.Name.ToLowerInvariant()}");
         _notes.Insert(0, note);
-        _isViewingTrash = false;
+        _navigation = string.IsNullOrWhiteSpace(folder) ? VaultNavigation.All : VaultNavigation.ForFolder(folder);
         _selectedNoteId = note.Id;
         _overlay = OverlayMode.None;
         CaptureSecretBaselines();

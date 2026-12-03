@@ -965,155 +965,496 @@ internal sealed partial class PortableMainWindow : Window
         return new Border { Background = BrushOf(p.WindowBackground), Child = root };
     }
 
-    private UIElement BuildSettingsView()
+    private UIElement BuildConflictRecoveryView()
+    {
+        var diskSummary = _vaultStore.InspectDiskConflictSummary();
+        var activeCount = ActiveNotes.Count;
+        var trashedCount = TrashedNotes.Count;
+        var secretCount = ActiveNotes.Sum(n => n.Secrets.Count);
+        var protectionLabel = _sessionKey?.Header.EffectiveKdf == VaultKdfAlgorithm.Argon2id
+            ? "Master Password (NOOKv3 Argon2id)"
+            : "Master Password (NOOKv2 PBKDF2)";
+
+        return SharedVaultUiBuilders.BuildConflictRecoveryOverlay(
+            diskSummary: diskSummary,
+            conflictReason: _vaultError,
+            memoryActiveNotes: activeCount,
+            memoryTrashedNotes: trashedCount,
+            memorySecrets: secretCount,
+            memoryQuickLaunch: _quickLaunchItems.Count,
+            protectionLabel: protectionLabel,
+            isReadOnly: _isReadOnly,
+            theme: EffectiveTheme,
+            p: Palette,
+            monoFont: MonoFont,
+            onExportRecovery: ExportEncryptedRecoveryCopy,
+            onKeepBothAndReload: KeepBothAndReloadDiskVault,
+            onKeepEditingInMemory: () =>
+            {
+                _overlay = OverlayMode.None;
+                RebuildAll();
+            });
+    }
+
+    private UIElement BuildSafeEjectView()
     {
         var p = Palette;
-        var sp = new StackPanel { Margin = new Thickness(18) };
-        var top = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var done = MakeBtn("Done", p.AccentSoft, p.Accent, () => { _overlay = OverlayMode.None; RebuildAll(); });
-        DockPanel.SetDock(done, Dock.Right);
-        top.Children.Add(done);
-        top.Children.Add(new TextBlock { Text = $"Nook Portable Preferences (v{AppSettings.AppVersion})", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(p.PrimaryInk) });
-        sp.Children.Add(top);
-
-        var kdfDesc = _sessionKey?.Header.EffectiveKdf == VaultKdfAlgorithm.Argon2id ? "NOOKv3 Argon2id" : "NOOKv2 PBKDF2";
-        sp.Children.Add(new TextBlock { Text = $"Data: {_workspace.DataDirectory}  ·  KDF: {kdfDesc}  ·  Keyfile 2FA: {(_sessionKey?.Header.IsKeyfileRequired == true ? "On" : "Off")}", FontFamily = MonoFont, FontSize = 10.5, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 0, 0, 8) });
-
-        var tools = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
-        tools.Children.Add(MakeBtn("📂 Open NookData", p.AccentSoft, p.Accent, OpenNookDataFolder));
-        tools.Children.Add(MakeBtn(_isRecordingHotKey ? "Press new shortcut…" : $"Shortcut: {_settings.SummonShortcut.DisplayString}", p.IdleCard, p.PrimaryInk, () => { if (_isReadOnly) return; _isRecordingHotKey = !_isRecordingHotKey; RebuildMainContent(); }, !_isReadOnly));
-        tools.Children.Add(MakeBtn(_commandLineReadOnly ? "👁 Read-Only: ON (CLI)" : _isReadOnly ? "👁 Read-Only: ON" : "👁 Read-Only: OFF", _isReadOnly ? PastelColor.FromHex(0xFCE4D6) : p.IdleCard, _isReadOnly ? PastelColor.FromHex(0xA8430E) : p.PrimaryInk, ToggleReadOnlyMode, true, _commandLineReadOnly ? "Read-only was set via --readonly and cannot be disabled in this session." : "Toggle transient read-only mode"));
-        tools.Children.Add(MakeBtn(_ipcAgentEnabled ? "⚡ CLI IPC Agent: ON" : "⚡ CLI IPC Agent: OFF", _ipcAgentEnabled ? p.AccentSoft : p.IdleCard, _ipcAgentEnabled ? p.Accent : p.SecondaryInk, ToggleIpcAgent));
-        tools.Children.Add(MakeBtn("🖨 Emergency Recovery Sheet…", p.AccentSoft, p.Accent, PromptEmergencyRecoverySheet, !_isReadOnly));
-        tools.Children.Add(MakeBtn("🔑 Ed25519 SSH Key", p.IdleCard, p.PrimaryInk, () => GenerateSshKeyNote(null), !_isReadOnly));
-        tools.Children.Add(MakeBtn("⏏ Safe Eject", PastelColor.FromHex(0xFDEFD4), PastelColor.FromHex(0xA86012), () => SafeEjectAndExit(scheduleOsEject: true)));
-        sp.Children.Add(tools);
-
-        var followSys = new WpfCheckBox { Content = "Follow Windows Light / Dark appearance automatically", IsChecked = _settings.FollowSystemAppearance, Foreground = BrushOf(p.PrimaryInk), FontSize = 11.5, Margin = new Thickness(0, 0, 0, 6) };
-        followSys.Checked += (_, _) => { _settings.FollowSystemAppearance = true; TrySaveSettings("Save appearance setting"); RebuildAll(); };
-        followSys.Unchecked += (_, _) => { _settings.FollowSystemAppearance = false; TrySaveSettings("Save appearance setting"); RebuildAll(); };
-        sp.Children.Add(followSys);
-
-        var themes = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
-        foreach (var t in Enum.GetValues<PastelTheme>())
+        var state = _safeEjectState ?? new SafeEjectProgressState();
+        var stack = new StackPanel
         {
-            var th = t;
-            themes.Children.Add(MakeBtn((th.IsDark() ? "🌙 " : "") + th.DisplayName(), EffectiveTheme == th ? p.SelectedCard : p.IdleCard, EffectiveTheme == th ? p.Accent : p.PrimaryInk, () => ApplyThemeSelection(th)));
-        }
-        sp.Children.Add(themes);
-        sp.Children.Add(SharedVaultUiBuilders.BuildSecurityDurationControls(p, _settings, () => TrySaveSettings("Save security duration"), canEdit: !_isReadOnly));
-
-        // NOOKv3 Argon2id Master Password + Keyfile 2FA + Backup
-        sp.Children.Add(new TextBlock { Text = "Change Master Password (NOOKv3 Argon2id + Optional Keyfile 2FA) or Export .nookbackup:", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(p.PrimaryInk) });
-        var pw = new PasswordBox { Width = 260, Padding = new Thickness(6, 4, 6, 4), HorizontalAlignment = WpfHorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 3) };
-        var pwStrength = new TextBlock { Text = "Enter a new password to check strength", FontSize = 10.5, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 0, 0, 6) };
-        pw.PasswordChanged += (_, _) =>
-        {
-            var ev = PasswordStrengthMeter.Evaluate(pw.Password);
-            var (_, fg) = StrengthColors(ev.Level);
-            pwStrength.Text = $"Strength: {ev.Level.Label()} ({ev.EntropyBits:0} bits) — {ev.Feedback}";
-            pwStrength.Foreground = BrushOf(fg);
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            Width = 540,
+            Margin = new Thickness(20)
         };
-        sp.Children.Add(pw);
-        sp.Children.Add(pwStrength);
 
-        var bk = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
-        bk.Children.Add(MakeBtn("🔑 New Keyfile…", p.IdleCard, p.PrimaryInk, GenerateNewKeyfile, !_isReadOnly));
-        bk.Children.Add(MakeBtn(_selectedKeyfilePath is null ? "📎 Attach Keyfile…" : $"✓ {Path.GetFileName(_selectedKeyfilePath)}", p.IdleCard, p.PrimaryInk, PickExistingKeyfile));
-        bk.Children.Add(MakeBtn("Upgrade / Update Password", p.AccentSoft, p.Accent, () =>
+        var headerRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+        headerRow.Children.Add(new TextBlock
         {
-            if (_isReadOnly || pw.Password.Trim().Length < 6) return;
-            if (!FlushSave()) { ExplainAbortedTransition("Change password"); return; }
-            try
+            Text = _driveContext.IsRemovable && _driveContext.DriveLetter is { } dl
+                ? $"⏏ Safe Eject USB ({dl}:)"
+                : "⏏ Safe Eject & Exit",
+            FontSize = 17,
+            FontWeight = FontWeights.Bold,
+            Foreground = BrushOf(p.PrimaryInk),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        if (state.VaultIsLocked)
+        {
+            headerRow.Children.Add(MakePill("🔒 Vault Locked & Keys Wiped", PastelColor.FromHex(0xDCF5E6), PastelColor.FromHex(0x165E37), mono: true));
+        }
+        stack.Children.Add(headerRow);
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Each stage completes in order before hardware ejection is reported.",
+            FontSize = 11.5,
+            Foreground = BrushOf(p.SecondaryInk),
+            Margin = new Thickness(0, 0, 0, 12)
+        });
+
+        foreach (var stage in state.AllStages)
+        {
+            var (glyph, fg, bg) = stage.Status switch
             {
-                var replacement = _vaultStore.EnablePassphraseProtection(pw.Password, CurrentDocument(), kdf: VaultKdfAlgorithm.Argon2id, keyfileBytes: _selectedKeyfileBytes ?? ReadOnlySpan<byte>.Empty);
-                var oldSession = _sessionKey;
-                _sessionKey = replacement;
-                oldSession?.Dispose();
-                _syncGuard.RecordKnownDiskState(_vaultStore.VaultPath);
-                RecordPersistedDocument();
-                _smartBanner = "Re-encrypted vault with NOOKv3 Argon2id";
+                SafeEjectStageStatus.Succeeded => ("✓", PastelColor.FromHex(0x165E37), PastelColor.FromHex(0xDCF5E6)),
+                SafeEjectStageStatus.InProgress => ("⏳", p.Accent, p.AccentSoft),
+                SafeEjectStageStatus.Blocked => ("⚠", PastelColor.FromHex(0x8C4D0B), PastelColor.FromHex(0xFDEFD4)),
+                SafeEjectStageStatus.Failed => ("✕", PastelColor.FromHex(0x9E1E2E), PastelColor.FromHex(0xFCE0E4)),
+                SafeEjectStageStatus.Skipped => ("–", p.SecondaryInk, p.IdleCard),
+                _ => ("○", p.SecondaryInk, p.IdleCard)
+            };
+
+            var rowDock = new DockPanel();
+            var badge = MakePill(glyph, bg, fg, mono: true);
+            badge.Margin = new Thickness(0, 0, 10, 0);
+            DockPanel.SetDock(badge, Dock.Left);
+            rowDock.Children.Add(badge);
+
+            var info = new StackPanel();
+            info.Children.Add(new TextBlock
+            {
+                Text = stage.Title,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = BrushOf(p.PrimaryInk)
+            });
+            info.Children.Add(new TextBlock
+            {
+                Text = stage.Detail,
+                FontSize = 11,
+                Foreground = BrushOf(stage.Status is SafeEjectStageStatus.Blocked or SafeEjectStageStatus.Failed ? fg : p.SecondaryInk),
+                TextWrapping = TextWrapping.Wrap
+            });
+            rowDock.Children.Add(info);
+
+            stack.Children.Add(new Border
+            {
+                Background = BrushOf(p.SecretRowBackground),
+                BorderBrush = BrushOf(stage.Status is SafeEjectStageStatus.Blocked or SafeEjectStageStatus.Failed ? fg : p.Border, 0.75),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 7),
+                Child = rowDock
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(state.SummaryMessage))
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = state.SummaryMessage,
+                FontSize = 11.5,
+                Foreground = BrushOf(p.PrimaryInk),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 6, 2, 10)
+            });
+        }
+
+        var btnRow = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        if (state.IsAbortedBeforeLock)
+        {
+            btnRow.Children.Add(SharedVaultUiBuilders.MakeProminentNoteButton("Return to Vault", EffectiveTheme, p, () =>
+            {
+                _overlay = OverlayMode.None;
                 RebuildAll();
-            }
-            catch (Exception ex) { _vaultError = $"Password change failed: {ex.Message} The existing session remains open; preserve all versions."; RebuildFooter(); }
-        }, !_isReadOnly));
-        bk.Children.Add(MakeBtn("Export .nookbackup…", p.IdleCard, p.PrimaryInk, () =>
-        {
-            if (_isReadOnly) return;
-            if (pw.Password.Trim().Length < 6) return;
-            var dlg = new Microsoft.Win32.SaveFileDialog { FileName = "nook-portable.nookbackup", Filter = "Nook Backup (*.nookbackup)|*.nookbackup" };
-            _isPresentingDialog = true;
-            var ok = dlg.ShowDialog(this) == true;
-            _isPresentingDialog = false;
-            if (!ok) return;
-            try
+            }, !_safeEjectBusy));
+            if (!_isReadOnly)
             {
-                File.WriteAllBytes(dlg.FileName, _vaultStore.ExportEncryptedBackup(new VaultDocument { Notes = _notes, QuickLaunchItems = _quickLaunchItems }, pw.Password, kdf: VaultKdfAlgorithm.Argon2id));
-                _smartBanner = $"Exported encrypted backup ({Path.GetFileName(dlg.FileName)})";
-                _vaultError = null;
-            }
-            catch (Exception ex) { _vaultError = $"Backup export failed: {ex.Message}"; }
-            RebuildFooter();
-        }, !_isReadOnly));
-        sp.Children.Add(bk);
-
-        // Travel Vault Filtered Exporter (#10)
-        var folders = _notes.Select(n => n.NormalizedFolder).Where(f => f is not null).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
-        sp.Children.Add(new TextBlock { Text = "🧳 Travel Vault Export (Filtered Folder-Only Encrypted Vault):", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 2, 0, 4) });
-        var folderWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-        if (folders.Count == 0)
-        {
-            folderWrap.Children.Add(new TextBlock { Text = "Create or scan folders first to export a filtered Travel Vault.", FontSize = 11, Foreground = BrushOf(p.SecondaryInk) });
-        }
-        else
-        {
-            foreach (var f in folders)
-            {
-                var fname = f!;
-                var cb = new WpfCheckBox { Content = fname, IsChecked = _travelSelectedFolders.Contains(fname), Foreground = BrushOf(p.PrimaryInk), FontSize = 11.5, Margin = new Thickness(0, 0, 10, 4) };
-                cb.Checked += (_, _) => _travelSelectedFolders.Add(fname);
-                cb.Unchecked += (_, _) => _travelSelectedFolders.Remove(fname);
-                folderWrap.Children.Add(cb);
+                btnRow.Children.Add(MakeBtn("Export Encrypted Recovery Copy…", p.IdleCard, p.PrimaryInk, ExportEncryptedRecoveryCopy, !_safeEjectBusy));
             }
         }
-        sp.Children.Add(folderWrap);
-
-        var travelRow = new WrapPanel();
-        var incEp = new WpfCheckBox { Content = "Include Quick Launch", IsChecked = _travelIncludeQuickLaunch, Foreground = BrushOf(p.SecondaryInk), FontSize = 11.2, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-        incEp.Checked += (_, _) => _travelIncludeQuickLaunch = true;
-        incEp.Unchecked += (_, _) => _travelIncludeQuickLaunch = false;
-        travelRow.Children.Add(incEp);
-        travelRow.Children.Add(MakeBtn("🧳 Export Travel vault.nook…", p.AccentSoft, p.Accent, () =>
+        else if (state.IsBlockedOnOsEject)
         {
-            if (_isReadOnly) return;
-            if (pw.Password.Trim().Length < 6) { _vaultError = "Enter a Travel Password (min 6 chars) in the password box above first."; RebuildFooter(); return; }
-            if (_travelSelectedFolders.Count == 0) { _vaultError = "Select at least one folder for the Travel Vault."; RebuildFooter(); return; }
-            var dlg = new Microsoft.Win32.SaveFileDialog { Title = "Export Filtered Travel Vault", FileName = "travel-vault.nook", Filter = "Nook Vault (*.nook)|*.nook" };
-            _isPresentingDialog = true;
-            var ok = dlg.ShowDialog(this) == true;
-            _isPresentingDialog = false;
-            if (!ok) return;
-            try
-            {
-                var bytes = _vaultStore.ExportTravelVault(
-                    new VaultDocument { Notes = _notes, QuickLaunchItems = _quickLaunchItems },
-                    _travelSelectedFolders,
-                    pw.Password,
-                    includeQuickLaunch: _travelIncludeQuickLaunch);
-                File.WriteAllBytes(dlg.FileName, bytes);
-                _smartBanner = $"🧳 Exported Travel Vault ({_travelSelectedFolders.Count} folder(s))";
-                _vaultError = null;
-            }
-            catch (Exception ex) { _vaultError = $"Travel Vault export failed: {ex.Message}"; }
-            RebuildFooter();
-        }, !_isReadOnly));
-        sp.Children.Add(travelRow);
+            btnRow.Children.Add(SharedVaultUiBuilders.MakeProminentNoteButton(
+                _safeEjectBusy ? "Retrying OS Eject…" : "Retry OS Eject",
+                EffectiveTheme,
+                p,
+                () => _ = RetryOsEjectAsync(),
+                !_safeEjectBusy,
+                "Retry locking, dismounting, and ejecting the removable USB volume"));
+            btnRow.Children.Add(MakeBtn(
+                "Exit Without OS Eject",
+                p.IdleCard,
+                p.PrimaryInk,
+                ExitWithoutOsEject,
+                !_safeEjectBusy,
+                "Exit Nook Portable cleanly (vault stays locked) so Windows can release executable handles before you eject from the taskbar"));
+        }
+
+        if (btnRow.Children.Count > 0)
+        {
+            stack.Children.Add(btnRow);
+        }
 
         return new Border
         {
             Background = BrushOf(p.WindowBackground),
-            Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = sp }
+            Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = stack }
         };
+    }
+
+    private UIElement BuildSettingsView()
+    {
+        var p = Palette;
+        var root = new DockPanel { Margin = new Thickness(18, 14, 18, 14) };
+
+        var headerStack = new StackPanel();
+        var top = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var done = MakeBtn("Done", p.AccentSoft, p.Accent, () => { _overlay = OverlayMode.None; RebuildAll(); });
+        DockPanel.SetDock(done, Dock.Right);
+        top.Children.Add(done);
+        top.Children.Add(new TextBlock { Text = $"Nook Portable Preferences (v{AppSettings.AppVersion})", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(p.PrimaryInk), VerticalAlignment = VerticalAlignment.Center });
+        headerStack.Children.Add(top);
+
+        var tabDefs = new (SettingsTab Tab, string Label)[]
+        {
+            (SettingsTab.General, "General"),
+            (SettingsTab.Appearance, "Appearance"),
+            (SettingsTab.Security, "Security"),
+            (SettingsTab.BackupRecovery, "Backup & Recovery"),
+            (SettingsTab.Advanced, "Advanced")
+        };
+        var tabBar = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        foreach (var (tab, label) in tabDefs)
+        {
+            var t = tab;
+            var active = _settingsTab == t;
+            var btn = MakeBtn(
+                label,
+                active ? p.Accent : p.IdleCard,
+                active ? SharedVaultUiBuilders.AccentForegroundFor(EffectiveTheme, p) : p.PrimaryInk,
+                () => { _settingsTab = t; RebuildMainContent(); });
+            if (active) btn.BorderBrush = BrushOf(p.Accent);
+            btn.Padding = new Thickness(11, 5, 11, 5);
+            tabBar.Children.Add(btn);
+        }
+        headerStack.Children.Add(tabBar);
+        headerStack.Children.Add(new Border { Height = 1, Background = BrushOf(p.Border, 0.55), Margin = new Thickness(0, 0, 0, 10) });
+        DockPanel.SetDock(headerStack, Dock.Top);
+        root.Children.Add(headerStack);
+
+        var sp = new StackPanel { Margin = new Thickness(2, 0, 8, 12) };
+
+        if (_settingsTab == SettingsTab.General)
+        {
+            sp.Children.Add(new TextBlock { Text = "Portable Workspace & Shortcuts", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 0, 0, 6) });
+            var tools = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+            tools.Children.Add(MakeBtn("📂 Open NookData", p.AccentSoft, p.Accent, OpenNookDataFolder));
+            tools.Children.Add(MakeBtn(_isRecordingHotKey ? "Press new shortcut…" : $"Shortcut: {_settings.SummonShortcut.DisplayString}", p.IdleCard, p.PrimaryInk, () => { if (_isReadOnly) return; _isRecordingHotKey = !_isRecordingHotKey; RebuildMainContent(); }, !_isReadOnly));
+            tools.Children.Add(MakeBtn(_commandLineReadOnly ? "👁 Read-Only: ON (CLI)" : _isReadOnly ? "👁 Read-Only: ON" : "👁 Read-Only: OFF", _isReadOnly ? PastelColor.FromHex(0xFCE4D6) : p.IdleCard, _isReadOnly ? PastelColor.FromHex(0x8F3609) : p.PrimaryInk, ToggleReadOnlyMode, !_commandLineReadOnly, _commandLineReadOnly ? "Read-only was set via --readonly and cannot be disabled in this session." : "Toggle transient read-only mode"));
+            sp.Children.Add(tools);
+
+            var qpCb = new WpfCheckBox { Content = "Quick-Paste on Enter (copies matched secret / 2FA code & restores previous app)", IsChecked = _settings.QuickPasteAutoDismiss, IsEnabled = !_isReadOnly, Foreground = BrushOf(p.PrimaryInk), FontSize = 12, Margin = new Thickness(0, 0, 0, 6) };
+            qpCb.Checked += (_, _) => { if (_isReadOnly) return; _settings.QuickPasteAutoDismiss = true; TrySaveSettings("Save quick-paste setting"); };
+            qpCb.Unchecked += (_, _) => { if (_isReadOnly) return; _settings.QuickPasteAutoDismiss = false; TrySaveSettings("Save quick-paste setting"); };
+            sp.Children.Add(qpCb);
+
+            var hideCb = new WpfCheckBox { Content = "Hide automatically when clicking outside", IsChecked = _settings.HideOnOutsideClick, IsEnabled = !_isReadOnly, Foreground = BrushOf(p.PrimaryInk), FontSize = 12, Margin = new Thickness(0, 0, 0, 6) };
+            hideCb.Checked += (_, _) => { if (_isReadOnly) return; _settings.HideOnOutsideClick = true; TrySaveSettings("Save hide setting"); };
+            hideCb.Unchecked += (_, _) => { if (_isReadOnly) return; _settings.HideOnOutsideClick = false; TrySaveSettings("Save hide setting"); };
+            sp.Children.Add(hideCb);
+
+            var qlCb = new WpfCheckBox { Content = "Collapse Quick Launch bar at bottom of workspace", IsChecked = _settings.IsQuickLaunchCollapsed, Foreground = BrushOf(p.PrimaryInk), FontSize = 12, Margin = new Thickness(0, 0, 0, 6) };
+            qlCb.Checked += (_, _) => { _settings.IsQuickLaunchCollapsed = true; TrySaveSettings("Save Quick Launch bar state"); RebuildQuickLaunchBar(); };
+            qlCb.Unchecked += (_, _) => { _settings.IsQuickLaunchCollapsed = false; TrySaveSettings("Save Quick Launch bar state"); RebuildQuickLaunchBar(); };
+            sp.Children.Add(qlCb);
+        }
+        else if (_settingsTab == SettingsTab.Appearance)
+        {
+            sp.Children.Add(new TextBlock { Text = "Pastel Theme (Light & Dark · WCAG AA Verified)", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 0, 0, 6) });
+            var followSys = new WpfCheckBox { Content = "Follow Windows Light / Dark appearance automatically", IsChecked = _settings.FollowSystemAppearance, Foreground = BrushOf(p.PrimaryInk), FontSize = 12, Margin = new Thickness(0, 0, 0, 8) };
+            followSys.Checked += (_, _) => { _settings.FollowSystemAppearance = true; TrySaveSettings("Save appearance setting"); RebuildAll(); };
+            followSys.Unchecked += (_, _) => { _settings.FollowSystemAppearance = false; TrySaveSettings("Save appearance setting"); RebuildAll(); };
+            sp.Children.Add(followSys);
+
+            sp.Children.Add(new TextBlock { Text = "Light Pastels", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 2, 0, 4) });
+            var lightThemes = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+            foreach (var t in PastelThemeExtensions.LightThemes)
+            {
+                var th = t;
+                lightThemes.Children.Add(MakeBtn(th.DisplayName(), EffectiveTheme == th ? p.SelectedCard : p.IdleCard, EffectiveTheme == th ? p.Accent : p.PrimaryInk, () => ApplyThemeSelection(th)));
+            }
+            sp.Children.Add(lightThemes);
+
+            sp.Children.Add(new TextBlock { Text = "Dark Pastels", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 2, 0, 4) });
+            var darkThemes = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+            foreach (var t in PastelThemeExtensions.DarkThemes)
+            {
+                var th = t;
+                darkThemes.Children.Add(MakeBtn("🌙 " + th.DisplayName(), EffectiveTheme == th ? p.SelectedCard : p.IdleCard, EffectiveTheme == th ? p.Accent : p.PrimaryInk, () => ApplyThemeSelection(th)));
+            }
+            sp.Children.Add(darkThemes);
+        }
+        else if (_settingsTab == SettingsTab.Security)
+        {
+            sp.Children.Add(new TextBlock { Text = "Privacy, Auto-Lock & CLI Agent", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 0, 0, 6) });
+            var capCb = new WpfCheckBox { Content = "Hide window from Zoom / Teams / OBS screen capture (WDA_EXCLUDEFROMCAPTURE)", IsChecked = _settings.HideFromScreenShare, IsEnabled = !_isReadOnly, Foreground = BrushOf(p.PrimaryInk), FontSize = 12, Margin = new Thickness(0, 0, 0, 8) };
+            capCb.Checked += (_, _) => { if (_isReadOnly) return; _settings.HideFromScreenShare = true; TrySaveSettings("Save capture setting"); Win32Interop.ApplyScreenCaptureProtection(_hwnd, true); };
+            capCb.Unchecked += (_, _) => { if (_isReadOnly) return; _settings.HideFromScreenShare = false; TrySaveSettings("Save capture setting"); Win32Interop.ApplyScreenCaptureProtection(_hwnd, false); };
+            sp.Children.Add(capCb);
+
+            sp.Children.Add(SharedVaultUiBuilders.BuildSecurityDurationControls(p, _settings, () => TrySaveSettings("Save security duration"), canEdit: !_isReadOnly));
+
+            var agentRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+            agentRow.Children.Add(MakeBtn(_ipcAgentEnabled ? "⚡ CLI IPC Agent: ON (until lock)" : "⚡ CLI IPC Agent: OFF", _ipcAgentEnabled ? p.AccentSoft : p.IdleCard, _ipcAgentEnabled ? p.Accent : p.SecondaryInk, ToggleIpcAgent));
+            sp.Children.Add(agentRow);
+
+            // NOOKv3 Argon2id Master Password + Keyfile 2FA
+            sp.Children.Add(new TextBlock { Text = "Change Master Password (NOOKv3 Argon2id + Optional Keyfile 2FA):", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(p.PrimaryInk) });
+            var pw = new PasswordBox { Width = 260, Padding = new Thickness(6, 4, 6, 4), HorizontalAlignment = WpfHorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 3), IsEnabled = !_isReadOnly };
+            var pwStrength = new TextBlock { Text = _isReadOnly ? "Password changes are disabled in read-only mode." : "Enter a new password to check strength", FontSize = 10.5, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 0, 0, 6) };
+            pw.PasswordChanged += (_, _) =>
+            {
+                var ev = PasswordStrengthMeter.Evaluate(pw.Password);
+                var (_, fg) = StrengthColors(ev.Level);
+                pwStrength.Text = $"Strength: {ev.Level.Label()} — {ev.Feedback}";
+                pwStrength.Foreground = BrushOf(fg);
+            };
+            sp.Children.Add(pw);
+            sp.Children.Add(pwStrength);
+
+            var encRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+            encRow.Children.Add(MakeBtn("🔑 New Keyfile…", p.IdleCard, p.PrimaryInk, GenerateNewKeyfile, !_isReadOnly));
+            encRow.Children.Add(MakeBtn(_selectedKeyfilePath is null ? "📎 Attach Keyfile…" : $"✓ {Path.GetFileName(_selectedKeyfilePath)}", p.IdleCard, p.PrimaryInk, PickExistingKeyfile));
+            encRow.Children.Add(MakeBtn("Upgrade / Update Password", p.AccentSoft, p.Accent, () =>
+            {
+                if (_isReadOnly || pw.Password.Trim().Length < 6) return;
+                if (!FlushSave()) { ExplainAbortedTransition("Change password"); return; }
+                try
+                {
+                    var replacement = _vaultStore.EnablePassphraseProtection(pw.Password, CurrentDocument(), kdf: VaultKdfAlgorithm.Argon2id, keyfileBytes: _selectedKeyfileBytes ?? ReadOnlySpan<byte>.Empty);
+                    var oldSession = _sessionKey;
+                    _sessionKey = replacement;
+                    oldSession?.Dispose();
+                    _syncGuard.RecordKnownDiskState(_vaultStore.VaultPath);
+                    RecordPersistedDocument();
+                    _hasUnsavedEdits = false;
+                    _smartBanner = "Re-encrypted vault with NOOKv3 Argon2id";
+                    RebuildAll();
+                }
+                catch (Exception ex) { _vaultError = $"Password change failed: {ex.Message} The existing session remains open; preserve all versions."; RebuildStatusBanners(); RebuildFooter(); }
+            }, !_isReadOnly));
+            sp.Children.Add(encRow);
+        }
+        else if (_settingsTab == SettingsTab.BackupRecovery)
+        {
+            sp.Children.Add(new TextBlock { Text = "Encrypted Backup (.nookbackup) & Real Restore Verification", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 0, 0, 6) });
+            sp.Children.Add(SharedVaultUiBuilders.BuildBackupVerificationStatusCard(
+                _settings.BackupVerification,
+                _lastBackupVerification,
+                _lastBackupVerificationError,
+                p,
+                UiFont,
+                MonoFont));
+
+            sp.Children.Add(new TextBlock { Text = "Backup Password (used for Verify, Export & Travel Vault):", FontSize = 11.5, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 0, 0, 4) });
+            var backupPw = new PasswordBox { Width = 260, Padding = new Thickness(6, 4, 6, 4), HorizontalAlignment = WpfHorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8) };
+            sp.Children.Add(backupPw);
+
+            var bk = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+            bk.Children.Add(SharedVaultUiBuilders.MakeProminentNoteButton(
+                "✓ Verify Backup…",
+                EffectiveTheme,
+                p,
+                () => VerifyPortableBackupDialog(backupPw.Password),
+                true,
+                "Decrypt and verify a .nookbackup file in memory without writing to disk (works in read-only mode)"));
+            bk.Children.Add(MakeBtn("Export .nookbackup…", p.AccentSoft, p.Accent, () =>
+            {
+                if (_isReadOnly) return;
+                if (backupPw.Password.Trim().Length < 6) { _vaultError = "Enter a backup password (min 6 chars) first."; RebuildStatusBanners(); RebuildFooter(); return; }
+                var dlg = new Microsoft.Win32.SaveFileDialog { FileName = "nook-portable.nookbackup", Filter = "Nook Backup (*.nookbackup)|*.nookbackup" };
+                _isPresentingDialog = true;
+                var ok = dlg.ShowDialog(this) == true;
+                _isPresentingDialog = false;
+                if (!ok) return;
+                try
+                {
+                    File.WriteAllBytes(dlg.FileName, _vaultStore.ExportEncryptedBackup(CurrentDocument(), backupPw.Password, kdf: VaultKdfAlgorithm.Argon2id));
+                    _settings.BackupVerification = BackupVerificationState.CreatedNotTested;
+                    TrySaveSettings("Record backup export state");
+                    _lastBackupVerification = null;
+                    _lastBackupVerificationError = null;
+                    _smartBanner = $"Exported encrypted backup ({Path.GetFileName(dlg.FileName)}) — run Verify Backup to test restore";
+                    _vaultError = null;
+                    RebuildAll();
+                }
+                catch (Exception ex) { _vaultError = $"Backup export failed: {ex.Message}"; RebuildStatusBanners(); RebuildFooter(); }
+            }, !_isReadOnly));
+            bk.Children.Add(MakeBtn("🖨 Emergency Recovery Sheet…", p.IdleCard, p.PrimaryInk, PromptEmergencyRecoverySheet, !_isReadOnly));
+            sp.Children.Add(bk);
+
+            // Travel Vault Filtered Exporter
+            var folders = AllFolderNames;
+            sp.Children.Add(new TextBlock { Text = "🧳 Travel Vault Export (Filtered Folder-Only Encrypted Vault):", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 2, 0, 4) });
+            var folderWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            if (folders.Count == 0)
+            {
+                folderWrap.Children.Add(new TextBlock { Text = "Create or scan folders first to export a filtered Travel Vault.", FontSize = 11, Foreground = BrushOf(p.SecondaryInk) });
+            }
+            else
+            {
+                foreach (var f in folders)
+                {
+                    var fname = f;
+                    var cb = new WpfCheckBox { Content = fname, IsChecked = _travelSelectedFolders.Contains(fname), IsEnabled = !_isReadOnly, Foreground = BrushOf(p.PrimaryInk), FontSize = 11.5, Margin = new Thickness(0, 0, 10, 4) };
+                    cb.Checked += (_, _) => _travelSelectedFolders.Add(fname);
+                    cb.Unchecked += (_, _) => _travelSelectedFolders.Remove(fname);
+                    folderWrap.Children.Add(cb);
+                }
+            }
+            sp.Children.Add(folderWrap);
+
+            var travelRow = new WrapPanel();
+            var incEp = new WpfCheckBox { Content = "Include Quick Launch", IsChecked = _travelIncludeQuickLaunch, IsEnabled = !_isReadOnly, Foreground = BrushOf(p.SecondaryInk), FontSize = 11.2, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            incEp.Checked += (_, _) => _travelIncludeQuickLaunch = true;
+            incEp.Unchecked += (_, _) => _travelIncludeQuickLaunch = false;
+            travelRow.Children.Add(incEp);
+            travelRow.Children.Add(MakeBtn("🧳 Export Travel vault.nook…", p.AccentSoft, p.Accent, () =>
+            {
+                if (_isReadOnly) return;
+                if (backupPw.Password.Trim().Length < 6) { _vaultError = "Enter a Travel Password (min 6 chars) in the backup password box above first."; RebuildStatusBanners(); RebuildFooter(); return; }
+                if (_travelSelectedFolders.Count == 0) { _vaultError = "Select at least one folder for the Travel Vault."; RebuildStatusBanners(); RebuildFooter(); return; }
+                var dlg = new Microsoft.Win32.SaveFileDialog { Title = "Export Filtered Travel Vault", FileName = "travel-vault.nook", Filter = "Nook Vault (*.nook)|*.nook" };
+                _isPresentingDialog = true;
+                var ok = dlg.ShowDialog(this) == true;
+                _isPresentingDialog = false;
+                if (!ok) return;
+                try
+                {
+                    var bytes = _vaultStore.ExportTravelVault(
+                        CurrentDocument(),
+                        _travelSelectedFolders,
+                        backupPw.Password,
+                        includeQuickLaunch: _travelIncludeQuickLaunch);
+                    File.WriteAllBytes(dlg.FileName, bytes);
+                    _smartBanner = $"🧳 Exported Travel Vault ({_travelSelectedFolders.Count} folder(s))";
+                    _vaultError = null;
+                }
+                catch (Exception ex) { _vaultError = $"Travel Vault export failed: {ex.Message}"; }
+                RebuildStatusBanners();
+                RebuildFooter();
+            }, !_isReadOnly));
+            sp.Children.Add(travelRow);
+        }
+        else // Advanced
+        {
+            var kdfDesc = _sessionKey?.Header.EffectiveKdf == VaultKdfAlgorithm.Argon2id ? "NOOKv3 Argon2id" : "NOOKv2 PBKDF2";
+            var driveSummary = _driveContext.IsRemovable && _driveContext.DriveLetter is { } dl
+                ? $"Removable USB ({dl}: · {_driveContext.VolumeLabel})"
+                : "Local / External Folder";
+            sp.Children.Add(new TextBlock { Text = "Portable Diagnostics & Tools", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 0, 0, 6) });
+            sp.Children.Add(new TextBlock { Text = $"Data Directory: {_workspace.DataDirectory}", FontFamily = MonoFont, FontSize = 10.8, Foreground = BrushOf(p.SecondaryInk), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 3) });
+            sp.Children.Add(new TextBlock { Text = $"Active Vault: {_vaultStore.VaultPath}", FontFamily = MonoFont, FontSize = 10.8, Foreground = BrushOf(p.SecondaryInk), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 3) });
+            sp.Children.Add(new TextBlock { Text = $"Drive: {driveSummary}  ·  KDF: {kdfDesc}  ·  Keyfile 2FA: {(_sessionKey?.Header.IsKeyfileRequired == true ? "On" : "Off")}", FontFamily = MonoFont, FontSize = 10.8, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 0, 0, 10) });
+
+            var adv = new WrapPanel();
+            adv.Children.Add(MakeBtn("📂 Open NookData", p.IdleCard, p.PrimaryInk, OpenNookDataFolder));
+            adv.Children.Add(MakeBtn("🔑 Ed25519 SSH Key", p.IdleCard, p.PrimaryInk, () => GenerateSshKeyNote(null), !_isReadOnly));
+            adv.Children.Add(MakeBtn("Export Encrypted Recovery Copy…", p.IdleCard, p.PrimaryInk, ExportEncryptedRecoveryCopy, !_isReadOnly));
+            adv.Children.Add(MakeBtn("⏏ Staged Safe Eject…", PastelColor.FromHex(0xFDEFD4), PastelColor.FromHex(0x8C4D0B), BeginStagedSafeEject, !_safeEjectBusy));
+            sp.Children.Add(adv);
+        }
+
+        root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = sp });
+        return new Border
+        {
+            Background = BrushOf(p.WindowBackground),
+            Child = root
+        };
+    }
+
+    private void VerifyPortableBackupDialog(string password)
+    {
+        var pw = password;
+        if (string.IsNullOrEmpty(pw))
+        {
+            _isPresentingDialog = true;
+            pw = WindowsPromptHelper.PromptPassword(
+                this,
+                "Verify Encrypted Backup",
+                "Enter the password used to encrypt the .nookbackup file (decrypted strictly in memory; nothing is written to disk):",
+                minLength: 1) ?? string.Empty;
+            _isPresentingDialog = false;
+            if (string.IsNullOrEmpty(pw)) return;
+        }
+
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Choose Encrypted Backup to Verify",
+            Filter = "Nook Encrypted Backup (*.nookbackup;*.nook)|*.nookbackup;*.nook|All Files (*.*)|*.*"
+        };
+        _isPresentingDialog = true;
+        var ok = dlg.ShowDialog(this) == true;
+        _isPresentingDialog = false;
+        if (!ok) return;
+
+        try
+        {
+            var bytes = File.ReadAllBytes(dlg.FileName);
+            // Allowed even in read-only mode: strictly in-memory verification without mutating live vault or disk.
+            var verified = _vaultStore.VerifyEncryptedBackup(bytes, pw, _selectedKeyfileBytes ?? ReadOnlySpan<byte>.Empty);
+            _lastBackupVerification = verified;
+            _lastBackupVerificationError = null;
+            _settings.BackupVerification = BackupVerificationState.RestoreTested;
+            if (!_isReadOnly)
+            {
+                TrySaveSettings("Save backup verification state");
+            }
+            _smartBanner = _isReadOnly
+                ? $"Verified backup in memory: {verified.ActiveNoteCount} active note(s), {verified.SecretCount} secret(s) (read-only: settings.json untouched)"
+                : $"Verified backup: {verified.ActiveNoteCount} active note(s), {verified.SecretCount} secret(s) ({verified.KdfName})";
+            RebuildAll();
+        }
+        catch (Exception ex)
+        {
+            _lastBackupVerification = null;
+            _lastBackupVerificationError = ex.Message;
+            RebuildAll();
+        }
     }
 
     private async Task RunBreachCheckAsync()

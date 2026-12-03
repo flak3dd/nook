@@ -14,111 +14,164 @@ struct QuickLaunchBarView: View {
     private var palette: PastelPalette { viewModel.palette }
 
     var body: some View {
-        HStack(spacing: 7) {
-            HStack(spacing: 4) {
-                Image(systemName: "bolt.horizontal.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color(pastel: palette.accent))
-                Text("Quick")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color(pastel: palette.secondaryInk))
-
-                Button {
-                    if !reduceMotion {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
-                            refreshSpin += 360
-                        }
-                    }
-                    viewModel.refreshEndpointHealth()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 9.5, weight: .bold))
+        let isCollapsed = viewModel.settings.isQuickLaunchCollapsed
+        Group {
+            if isCollapsed {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.horizontal.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color(pastel: palette.accent))
+                    Text("Quick Launch")
+                        .font(.nook(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(pastel: palette.primaryInk))
+                    Text("\(viewModel.quickLaunchItems.count) \(viewModel.quickLaunchItems.count == 1 ? "endpoint" : "endpoints") · ⌘1–9 active")
+                        .font(.nook(size: 10.5))
                         .foregroundStyle(Color(pastel: palette.secondaryInk))
-                        .rotationEffect(.degrees(refreshSpin))
-                        .frame(width: 16, height: 16)
+                    Spacer()
+                    Button {
+                        withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
+                            viewModel.updateSettings { $0.isQuickLaunchCollapsed = false }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Show")
+                                .font(.nook(size: 11, weight: .semibold))
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .foregroundStyle(Color(pastel: palette.accent))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(pastel: palette.accentSoft), in: Capsule())
+                    }
+                    .buttonStyle(.nookTactile)
+                    .nookControl("Show Quick Launch bar", hint: "Expands the Quick Launch endpoints bar")
                 }
-                .buttonStyle(.nookTactile)
-                .help("Re-check live endpoint reachability & latency")
-            }
-            .padding(.leading, 7)
-            .padding(.trailing, 4)
-            .padding(.vertical, 3.5)
-            .background(Color(pastel: palette.accentSoft).opacity(0.65), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    if viewModel.quickLaunchItems.isEmpty {
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+            } else {
+                HStack(spacing: 7) {
+                    HStack(spacing: 4) {
                         Button {
-                            editorDraft = QuickLaunchDraft()
+                            withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
+                                viewModel.updateSettings { $0.isQuickLaunchCollapsed = true }
+                            }
                         } label: {
-                            Text("Add an IP address or endpoint domain for 1-click launch…")
-                                .font(.system(size: 11))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
                                 .foregroundStyle(Color(pastel: palette.secondaryInk))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .frame(width: 16, height: 16)
                         }
                         .buttonStyle(.nookTactile)
-                    } else {
-                        ForEach(Array(viewModel.quickLaunchItems.enumerated()), id: \.element.id) { index, item in
-                            quickLaunchPill(
-                                item: item,
-                                index: index,
-                                total: viewModel.quickLaunchItems.count,
-                                health: viewModel.endpointStatuses[item.id]
-                            )
-                        }
-                    }
-                }
-                .padding(.vertical, 2)
-                .animation(NookMotion.resolve(NookMotion.smooth, reduceMotion: reduceMotion), value: viewModel.quickLaunchItems.map(\.id))
-            }
+                        .accessibilityLabel("Collapse Quick Launch bar")
+                        .help("Collapse Quick Launch bar to free vertical space")
 
-            Button {
-                editorDraft = QuickLaunchDraft()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("Endpoint")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundStyle(Color(pastel: palette.accent))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4.5)
-                .background(Color(pastel: palette.accentSoft), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color(pastel: palette.border).opacity(0.8), lineWidth: 1)
-                )
-            }
-            .buttonStyle(.nookTactile)
-            .help("Add custom IP address, port, or domain shortcut")
-            .popover(item: $editorDraft, arrowEdge: .top) { draft in
-                QuickLaunchEditorPopover(
-                    draft: draft,
-                    palette: palette,
-                    onSave: { saved in
-                        if draft.existingID == nil {
-                            viewModel.addQuickLaunch(saved)
-                        } else {
-                            viewModel.updateQuickLaunch(saved)
+                        Image(systemName: "bolt.horizontal.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color(pastel: palette.accent))
+                        Text("Quick")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Color(pastel: palette.secondaryInk))
+
+                        Button {
+                            if !reduceMotion {
+                                withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+                                    refreshSpin += 360
+                                }
+                            }
+                            viewModel.refreshEndpointHealth()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(Color(pastel: palette.secondaryInk))
+                                .rotationEffect(.degrees(refreshSpin))
+                                .frame(width: 16, height: 16)
                         }
-                        editorDraft = nil
-                    },
-                    onDelete: draft.existingID == nil ? nil : {
-                        if let existingID = draft.existingID {
-                            viewModel.deleteQuickLaunch(id: existingID)
-                        }
-                        editorDraft = nil
-                    },
-                    onCancel: {
-                        editorDraft = nil
+                        .buttonStyle(.nookTactile)
+                        .accessibilityLabel("Refresh endpoint health")
+                        .help("Re-check live endpoint reachability & latency")
                     }
-                )
+                    .padding(.leading, 6)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 3.5)
+                    .background(Color(pastel: palette.accentSoft).opacity(0.65), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            if viewModel.quickLaunchItems.isEmpty {
+                                Button {
+                                    editorDraft = QuickLaunchDraft()
+                                } label: {
+                                    Text("Add an IP address or endpoint domain for 1-click launch…")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color(pastel: palette.secondaryInk))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.nookTactile)
+                            } else {
+                                ForEach(Array(viewModel.quickLaunchItems.enumerated()), id: \.element.id) { index, item in
+                                    quickLaunchPill(
+                                        item: item,
+                                        index: index,
+                                        total: viewModel.quickLaunchItems.count,
+                                        health: viewModel.endpointStatuses[item.id]
+                                    )
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        .animation(NookMotion.resolve(NookMotion.smooth, reduceMotion: reduceMotion), value: viewModel.quickLaunchItems.map(\.id))
+                    }
+
+                    Button {
+                        editorDraft = QuickLaunchDraft()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("Endpoint")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(Color(pastel: palette.accent))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(Color(pastel: palette.accentSoft), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color(pastel: palette.border).opacity(0.8), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.nookTactile)
+                    .help("Add custom IP address, port, or domain shortcut")
+                    .popover(item: $editorDraft, arrowEdge: .top) { draft in
+                        QuickLaunchEditorPopover(
+                            draft: draft,
+                            palette: palette,
+                            onSave: { saved in
+                                if draft.existingID == nil {
+                                    viewModel.addQuickLaunch(saved)
+                                } else {
+                                    viewModel.updateQuickLaunch(saved)
+                                }
+                                editorDraft = nil
+                            },
+                            onDelete: draft.existingID == nil ? nil : {
+                                if let existingID = draft.existingID {
+                                    viewModel.deleteQuickLaunch(id: existingID)
+                                }
+                                editorDraft = nil
+                            },
+                            onCancel: {
+                                editorDraft = nil
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
         .background(Color(pastel: palette.sidebarBackground).opacity(0.82))
     }
 

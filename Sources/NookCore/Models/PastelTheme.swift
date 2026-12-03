@@ -13,6 +13,40 @@ public struct PastelColor: Equatable, Hashable, Codable, Sendable {
         self.blue = Double(hex & 0xFF) / 255.0
         self.alpha = alpha
     }
+
+    public init(red: Double, green: Double, blue: Double, alpha: Double = 1.0) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+        self.alpha = alpha
+    }
+
+    /// WCAG 2.2 relative luminance for this sRGB color (ignoring alpha).
+    public var relativeLuminance: Double {
+        func linearize(_ channel: Double) -> Double {
+            channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(red) + 0.7152 * linearize(green) + 0.0722 * linearize(blue)
+    }
+
+    /// Returns this color alpha-composited over an opaque background color.
+    public func composited(over background: PastelColor) -> PastelColor {
+        let a = max(0, min(1, alpha))
+        return PastelColor(
+            red: red * a + background.red * (1 - a),
+            green: green * a + background.green * (1 - a),
+            blue: blue * a + background.blue * (1 - a),
+            alpha: 1.0
+        )
+    }
+
+    /// WCAG 2.2 contrast ratio between this foreground color and a background color (`1.0` to `21.0`).
+    public func contrastRatio(against background: PastelColor) -> Double {
+        let fg = alpha < 1.0 ? composited(over: background) : self
+        let l1 = max(fg.relativeLuminance, background.relativeLuminance)
+        let l2 = min(fg.relativeLuminance, background.relativeLuminance)
+        return (l1 + 0.05) / (l2 + 0.05)
+    }
 }
 
 /// Complete pastel visual token set for window surfaces, cards, ink, and accents.
@@ -153,67 +187,67 @@ public enum PastelTheme: String, Codable, CaseIterable, Identifiable, Sendable {
             )
         case .matcha:
             return PastelPalette(
-                windowBackground: PastelColor(hex: 0xF3FBF6, alpha: 0.94),
-                headerBackground: PastelColor(hex: 0xE7F7ED, alpha: 0.85),
-                sidebarBackground: PastelColor(hex: 0xECF9F1, alpha: 0.65),
-                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.72),
+                windowBackground: PastelColor(hex: 0xF3FBF6, alpha: 0.96),
+                headerBackground: PastelColor(hex: 0xEBF8F0, alpha: 0.92),
+                sidebarBackground: PastelColor(hex: 0xECF9F1, alpha: 0.90),
+                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
                 selectedCard: PastelColor(hex: 0xDCF5E5),
-                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.68),
-                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
+                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.90),
+                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.96),
                 border: PastelColor(hex: 0xBBE3CA),
                 primaryInk: PastelColor(hex: 0x1E2923),
-                secondaryInk: PastelColor(hex: 0x55685D),
-                accent: PastelColor(hex: 0x2B8253),
-                accentSoft: PastelColor(hex: 0xD7F2E2),
-                swatch: PastelColor(hex: 0xC8EDD6)
+                secondaryInk: PastelColor(hex: 0x4E6156),
+                accent: PastelColor(hex: 0x1F6E43),
+                accentSoft: PastelColor(hex: 0xDFF5E8),
+                swatch: PastelColor(hex: 0x1F6E43)
             )
         case .lavender:
             return PastelPalette(
-                windowBackground: PastelColor(hex: 0xF7F5FF, alpha: 0.94),
-                headerBackground: PastelColor(hex: 0xEEE9FF, alpha: 0.85),
-                sidebarBackground: PastelColor(hex: 0xF1EEFF, alpha: 0.65),
-                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.72),
+                windowBackground: PastelColor(hex: 0xF7F5FF, alpha: 0.96),
+                headerBackground: PastelColor(hex: 0xF1EDFF, alpha: 0.92),
+                sidebarBackground: PastelColor(hex: 0xF1EEFF, alpha: 0.90),
+                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
                 selectedCard: PastelColor(hex: 0xE6DFFF),
-                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.68),
-                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
+                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.90),
+                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.96),
                 border: PastelColor(hex: 0xCFC3F7),
                 primaryInk: PastelColor(hex: 0x232033),
-                secondaryInk: PastelColor(hex: 0x5D5876),
-                accent: PastelColor(hex: 0x6B46C1),
-                accentSoft: PastelColor(hex: 0xE7E0FE),
-                swatch: PastelColor(hex: 0xDDD3FE)
+                secondaryInk: PastelColor(hex: 0x56516F),
+                accent: PastelColor(hex: 0x5E3BB5),
+                accentSoft: PastelColor(hex: 0xEAE3FE),
+                swatch: PastelColor(hex: 0x5E3BB5)
             )
         case .buttercream:
             return PastelPalette(
-                windowBackground: PastelColor(hex: 0xFFFDF3, alpha: 0.94),
-                headerBackground: PastelColor(hex: 0xFDF6DC, alpha: 0.85),
-                sidebarBackground: PastelColor(hex: 0xFEF9E7, alpha: 0.65),
-                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.72),
+                windowBackground: PastelColor(hex: 0xFFFDF3, alpha: 0.96),
+                headerBackground: PastelColor(hex: 0xFEF8E2, alpha: 0.92),
+                sidebarBackground: PastelColor(hex: 0xFEF9E7, alpha: 0.90),
+                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
                 selectedCard: PastelColor(hex: 0xFCEFC4),
-                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.68),
-                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
-                border: PastelColor(hex: 0xEFDA9A),
+                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.90),
+                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.96),
+                border: PastelColor(hex: 0xE8CF84),
                 primaryInk: PastelColor(hex: 0x2B251A),
-                secondaryInk: PastelColor(hex: 0x6B614C),
-                accent: PastelColor(hex: 0xB77318),
-                accentSoft: PastelColor(hex: 0xFBECC0),
-                swatch: PastelColor(hex: 0xFAE7B2)
+                secondaryInk: PastelColor(hex: 0x625843),
+                accent: PastelColor(hex: 0x8A5208),
+                accentSoft: PastelColor(hex: 0xFDF0C9),
+                swatch: PastelColor(hex: 0x8A5208)
             )
         case .skySorbet:
             return PastelPalette(
-                windowBackground: PastelColor(hex: 0xF3FAFF, alpha: 0.94),
-                headerBackground: PastelColor(hex: 0xE6F4FE, alpha: 0.85),
-                sidebarBackground: PastelColor(hex: 0xECF7FE, alpha: 0.65),
-                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.72),
+                windowBackground: PastelColor(hex: 0xF3FAFF, alpha: 0.96),
+                headerBackground: PastelColor(hex: 0xEBF6FE, alpha: 0.92),
+                sidebarBackground: PastelColor(hex: 0xECF7FE, alpha: 0.90),
+                editorBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
                 selectedCard: PastelColor(hex: 0xD9EEFD),
-                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.68),
-                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.94),
+                idleCard: PastelColor(hex: 0xFFFFFF, alpha: 0.90),
+                secretRowBackground: PastelColor(hex: 0xFFFFFF, alpha: 0.96),
                 border: PastelColor(hex: 0xB8DCFA),
                 primaryInk: PastelColor(hex: 0x1D2630),
-                secondaryInk: PastelColor(hex: 0x536578),
-                accent: PastelColor(hex: 0x1E78B4),
-                accentSoft: PastelColor(hex: 0xD9EEFC),
-                swatch: PastelColor(hex: 0xC6E6FC)
+                secondaryInk: PastelColor(hex: 0x4B5D70),
+                accent: PastelColor(hex: 0x166296),
+                accentSoft: PastelColor(hex: 0xE1F2FE),
+                swatch: PastelColor(hex: 0x166296)
             )
         case .midnightSakura:
             return PastelPalette(

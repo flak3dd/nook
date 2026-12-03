@@ -340,6 +340,72 @@ internal static class WindowsPromptHelper
         return dlg.ShowDialog() == true ? result : null;
     }
 
+    public static string? PromptPassword(System.Windows.Window owner, string title, string label, int minLength = 6)
+    {
+        var dlg = new System.Windows.Window
+        {
+            Title = title,
+            Width = 400,
+            SizeToContent = System.Windows.SizeToContent.Height,
+            WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner,
+            ResizeMode = System.Windows.ResizeMode.NoResize,
+            Owner = owner
+        };
+        var panel = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(14) };
+        panel.Children.Add(new System.Windows.Controls.TextBlock
+        {
+            Text = label,
+            FontSize = 12,
+            Margin = new System.Windows.Thickness(0, 0, 0, 8),
+            TextWrapping = System.Windows.TextWrapping.Wrap
+        });
+        var pw = new System.Windows.Controls.PasswordBox
+        {
+            FontSize = 12.5,
+            Padding = new System.Windows.Thickness(6, 5, 6, 5)
+        };
+        panel.Children.Add(pw);
+
+        var errText = new System.Windows.Controls.TextBlock
+        {
+            Foreground = System.Windows.Media.Brushes.Crimson,
+            FontSize = 11,
+            Margin = new System.Windows.Thickness(0, 4, 0, 0),
+            Visibility = System.Windows.Visibility.Collapsed
+        };
+        panel.Children.Add(errText);
+
+        var btns = new System.Windows.Controls.StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+            Margin = new System.Windows.Thickness(0, 12, 0, 0)
+        };
+        string? result = null;
+        var cancel = new System.Windows.Controls.Button { Content = "Cancel", Width = 80, Margin = new System.Windows.Thickness(0, 0, 8, 0), IsCancel = true };
+        cancel.Click += (_, _) => dlg.Close();
+        var ok = new System.Windows.Controls.Button { Content = "Continue", Width = 90, IsDefault = true };
+        ok.Click += (_, _) =>
+        {
+            if (pw.Password.Trim().Length < minLength)
+            {
+                errText.Text = $"Enter at least {minLength} characters.";
+                errText.Visibility = System.Windows.Visibility.Visible;
+                return;
+            }
+            result = pw.Password;
+            dlg.DialogResult = true;
+            dlg.Close();
+        };
+        btns.Children.Add(cancel);
+        btns.Children.Add(ok);
+        panel.Children.Add(btns);
+
+        dlg.Content = panel;
+        dlg.Loaded += (_, _) => pw.Focus();
+        return dlg.ShowDialog() == true ? result : null;
+    }
+
     public static void ShowJwtInspectorDialog(System.Windows.Window owner, JwtInspectionResult jwt, string label)
     {
         var dlg = new System.Windows.Window

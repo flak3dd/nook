@@ -85,6 +85,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var hideOnOutsideClick: Bool
     public var hideFromScreenShare: Bool
     public var quickPasteAutoDismiss: Bool
+    public var isQuickLaunchCollapsed: Bool
     public var vaultProfiles: [VaultProfile]
     public var activeProfileID: UUID?
     /// Honest backup state. A successful export is not a restore test.
@@ -100,6 +101,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case hideOnOutsideClick
         case hideFromScreenShare
         case quickPasteAutoDismiss
+        case isQuickLaunchCollapsed
         case vaultProfiles
         case activeProfileID
         case backupVerification
@@ -115,6 +117,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hideOnOutsideClick: Bool = true,
         hideFromScreenShare: Bool = true,
         quickPasteAutoDismiss: Bool = true,
+        isQuickLaunchCollapsed: Bool = false,
         vaultProfiles: [VaultProfile] = [.defaultPrimary],
         activeProfileID: UUID? = VaultProfile.defaultPrimaryID,
         backupVerification: BackupVerificationState = .notCreated
@@ -128,6 +131,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.hideOnOutsideClick = hideOnOutsideClick
         self.hideFromScreenShare = hideFromScreenShare
         self.quickPasteAutoDismiss = quickPasteAutoDismiss
+        self.isQuickLaunchCollapsed = isQuickLaunchCollapsed
         self.vaultProfiles = vaultProfiles.isEmpty ? [.defaultPrimary] : vaultProfiles
         self.activeProfileID = activeProfileID ?? self.vaultProfiles.first?.id
         self.backupVerification = backupVerification
@@ -144,6 +148,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hideOnOutsideClick = try container.decodeIfPresent(Bool.self, forKey: .hideOnOutsideClick) ?? true
         hideFromScreenShare = try container.decodeIfPresent(Bool.self, forKey: .hideFromScreenShare) ?? true
         quickPasteAutoDismiss = try container.decodeIfPresent(Bool.self, forKey: .quickPasteAutoDismiss) ?? true
+        isQuickLaunchCollapsed = try container.decodeIfPresent(Bool.self, forKey: .isQuickLaunchCollapsed) ?? false
         let decodedProfiles = try container.decodeIfPresent([VaultProfile].self, forKey: .vaultProfiles) ?? []
         vaultProfiles = decodedProfiles.isEmpty ? [.defaultPrimary] : decodedProfiles
         let rawActive = try container.decodeIfPresent(UUID.self, forKey: .activeProfileID)

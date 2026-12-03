@@ -265,6 +265,33 @@ public final class VaultStore: @unchecked Sendable {
         return try crypto.decrypt(data, using: key)
     }
 
+    /// Re-authenticates the current on-disk vault using the active session (or Keychain key) and updates the expected digest.
+    /// Call only after the user explicitly chooses to reload the disk version (e.g. after preserving local conflict edits).
+    public func reloadAuthenticated(session: VaultSessionKey?) throws -> (document: VaultDocument, header: VaultEnvelopeHeader) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let (ciphertext, header) = try readValidatedVaultBytes()
+        let document: VaultDocument
+        if let session {
+            guard header.protection == .passphrase else {
+                throw VaultStoreError.syncConflict("Vault protection mode changed on disk; unlock again to open it.")
+            }
+            document = try session.withSymmetricKey { key in
+                try crypto.decrypt(ciphertext, using: key)
+            }
+        } else {
+            guard header.protection == .keychain else {
+                throw VaultStoreError.requiresMasterPassphrase
+            }
+            guard let key = try keyStore.loadExistingKey() else {
+                throw VaultStoreError.missingMasterKey
+            }
+            document = try crypto.decrypt(ciphertext, using: key)
+        }
+        authenticatedDigest = VaultSyncGuard.sha256Hex(of: ciphertext)
+        return (document, header)
+    }
+
     /// Re-encrypts the vault solely under a Master Password (+ optional Keyfile 2FA) using Argon2id (NOOKv3) or PBKDF2 (NOOKv2).
     public func enablePassphraseProtection(
         _ passphrase: String,
@@ -394,6 +421,87 @@ public final class VaultStore: @unchecked Sendable {
         }
         let key = try crypto.deriveKey(for: header, passphrase: passphrase, keyfileData: keyfileData)
         return try crypto.decrypt(data, using: key)
+    }
+
+    /// Performs a real non-destructive restore test in memory without touching the active vault on disk.
+    public func verifyEncryptedBackup(
+        from data: Data,
+        passphrase: String,
+        keyfileData: Data? = nil,
+        now: Date = Date()
+    ) throws -> BackupVerificationResult {
+        let header = try crypto.inspectHeader(in: data)
+        guard header.protection == .passphrase, header.salt != nil else {
+            throw VaultStoreError.invalidPassphraseHeader
+        }
+        let key = try crypto.deriveKey(for: header, passphrase: passphrase, keyfileData: keyfileData)
+        let document = try crypto.decrypt(data, using: key)
+        let activeNotes = document.notes.filter { !$0.isTrashed }
+        let trashedNotes = document.notes.filter(\.isTrashed)
+        let secretCount = activeNotes.reduce(0) { $0 + $1.secrets.count }
+        let kdfName = header.effectiveKDF == .argon2id ? "NOOKv3 Argon2id" : "NOOKv2 PBKDF2"
+        return BackupVerificationResult(
+            noteCount: document.notes.count,
+            activeNoteCount: activeNotes.count,
+            trashedNoteCount: trashedNotes.count,
+            secretCount: secretCount,
+            quickLaunchCount: document.quickLaunchItems.count,
+            kdfName: kdfName,
+            verifiedAt: now
+        )
+    }
+
+    /// Collects non-secret metadata about the vault file on disk and any sibling conflict copies for recovery UI.
+    public func inspectDiskConflictSummary() -> VaultDiskConflictSummary {
+        let fm = FileManager.default
+        let exists = fm.fileExists(atPath: vaultURL.path)
+        var fileSize: Int64?
+        var modifiedAt: Date?
+        var headerDescription: String?
+        var readError: String?
+
+        if exists {
+            if let attrs = try? fm.attributesOfItem(atPath: vaultURL.path) {
+                fileSize = (attrs[.size] as? NSNumber)?.int64Value
+                modifiedAt = attrs[.modificationDate] as? Date
+            }
+            do {
+                let bytes = try Data(contentsOf: vaultURL)
+                let header = try crypto.inspectHeader(in: bytes)
+                let modeLabel = header.protection == .passphrase
+                    ? (header.effectiveKDF == .argon2id ? "Master Password (NOOKv3 Argon2id)" : "Master Password (NOOKv2 PBKDF2)")
+                    : "Device Keychain (NOOKv\(header.version))"
+                headerDescription = header.requiresKeyfile == true ? "\(modeLabel) + Keyfile" : modeLabel
+            } catch {
+                readError = error.localizedDescription
+            }
+        } else {
+            readError = "Primary vault file is missing or currently inaccessible."
+        }
+
+        let dir = vaultURL.deletingLastPathComponent()
+        let stem = vaultURL.deletingPathExtension().lastPathComponent.lowercased()
+        let primaryName = vaultURL.lastPathComponent
+        let copies = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [])) ?? [])
+            .filter { url in
+                let name = url.lastPathComponent
+                guard name.caseInsensitiveCompare(primaryName) != .orderedSame,
+                      name.lowercased().hasSuffix(".nook") else { return false }
+                let lower = name.lowercased()
+                return lower.contains("conflict") || lower.hasPrefix(stem + "-") || lower.hasPrefix(stem + " (")
+            }
+            .map(\.path)
+            .sorted()
+
+        return VaultDiskConflictSummary(
+            vaultPath: vaultURL.path,
+            fileExists: exists,
+            fileSizeBytes: fileSize,
+            modifiedAt: modifiedAt,
+            headerDescription: headerDescription,
+            readError: readError,
+            conflictCopyPaths: copies
+        )
     }
 
     /// Creates a filtered "Travel Vault" document containing only selected folders (plus optional unfiled notes / endpoints).

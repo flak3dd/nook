@@ -752,7 +752,7 @@ public sealed class NookCoreTests
             Title = "Synthetic",
             Secrets = [new SecretEntry { Label = "Password", Value = "weak", IsMaskedByDefault = true }]
         };
-        var finding = Assert.Single(VaultHealthAuditor.Audit([note]).Findings.Where(f => f.Kind == VaultHealthFindingKind.WeakSecret));
+        var finding = Assert.Single(VaultHealthAuditor.Audit([note]).Findings, f => f.Kind == VaultHealthFindingKind.WeakSecret);
         Assert.Contains("heuristic", finding.Message);
         Assert.DoesNotContain("bits", finding.Message);
     }
@@ -836,6 +836,238 @@ public sealed class NookCoreTests
         finally
         {
             Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void VerifyEncryptedBackup_ReturnsNonSecretCounts_WithoutTouchingLiveVault_AndRejectsTamperOrWrongPassphrase()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nook-verify-backup-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var livePath = Path.Combine(dir, "vault.nook");
+            var store = new VaultStore(livePath, new InMemoryMasterKeyStore());
+            var liveDoc = new VaultDocument { Notes = [new NoteItem { Title = "Live Only" }] };
+            using var session = store.EnablePassphraseProtection(
+                "live-vault-pass-2026",
+                liveDoc,
+                iterations: 10_000,
+                kdf: VaultKdfAlgorithm.Pbkdf2);
+            var liveBefore = File.ReadAllBytes(livePath);
+
+            var backupDoc = new VaultDocument
+            {
+                Notes =
+                [
+                    new NoteItem
+                    {
+                        Title = "Active One",
+                        Folder = "prod",
+                        Secrets =
+                        [
+                            new SecretEntry { Label = "API_KEY", Value = "sk_live_verify_1" },
+                            new SecretEntry { Label = "API_SECRET", Value = "sk_live_verify_2" }
+                        ]
+                    },
+                    new NoteItem
+                    {
+                        Title = "Active Two",
+                        Secrets = [new SecretEntry { Label = "TOKEN", Value = "tok_verify_3" }]
+                    },
+                    new NoteItem
+                    {
+                        Title = "Trashed Entry",
+                        DeletedAt = DateTimeOffset.UtcNow.AddDays(-2),
+                        Secrets = [new SecretEntry { Label = "OLD_KEY", Value = "old_val" }]
+                    }
+                ],
+                QuickLaunchItems =
+                [
+                    new QuickLaunchItem { Title = "Admin", Address = "10.0.0.1", Kind = QuickLaunchKind.Server },
+                    new QuickLaunchItem { Title = "Docs", Address = "docs.example.com", Kind = QuickLaunchKind.Web }
+                ]
+            };
+
+            // PBKDF2 backup verification (including from a read-only VaultStore)
+            var pbkdf2Bytes = store.ExportEncryptedBackup(backupDoc, "backup-verify-pass", iterations: 10_000, kdf: VaultKdfAlgorithm.Pbkdf2);
+            var readOnlyStore = store.WithReadOnly(true);
+            var pbkdf2Result = readOnlyStore.VerifyEncryptedBackup(pbkdf2Bytes, "backup-verify-pass");
+            Assert.Equal(3, pbkdf2Result.NoteCount);
+            Assert.Equal(2, pbkdf2Result.ActiveNoteCount);
+            Assert.Equal(1, pbkdf2Result.TrashedNoteCount);
+            Assert.Equal(3, pbkdf2Result.SecretCount);
+            Assert.Equal(2, pbkdf2Result.QuickLaunchCount);
+            Assert.Equal("NOOKv2 PBKDF2", pbkdf2Result.KdfName);
+            Assert.True(pbkdf2Result.VerifiedAt <= DateTimeOffset.UtcNow.AddSeconds(5));
+
+            // Argon2id + keyfile backup verification
+            var keyfile = new VaultCrypto().GenerateKeyfileBytes();
+            var argon2Bytes = store.ExportEncryptedBackup(
+                backupDoc,
+                "argon-backup-pass",
+                kdf: VaultKdfAlgorithm.Argon2id,
+                keyfileBytes: keyfile,
+                argon2MemoryKiB: 512,
+                argon2TimeCost: 1);
+            var argonResult = readOnlyStore.VerifyEncryptedBackup(argon2Bytes, "argon-backup-pass", keyfile);
+            Assert.Equal(3, argonResult.NoteCount);
+            Assert.Equal(2, argonResult.ActiveNoteCount);
+            Assert.Equal(1, argonResult.TrashedNoteCount);
+            Assert.Equal(3, argonResult.SecretCount);
+            Assert.Equal(2, argonResult.QuickLaunchCount);
+            Assert.Equal("NOOKv3 Argon2id", argonResult.KdfName);
+
+            // Wrong passphrase, missing keyfile, and corrupted ciphertext must throw
+            Assert.Throws<VaultCryptoException>(() => readOnlyStore.VerifyEncryptedBackup(pbkdf2Bytes, "wrong-password"));
+            Assert.Throws<VaultCryptoException>(() => readOnlyStore.VerifyEncryptedBackup(argon2Bytes, "argon-backup-pass"));
+
+            var tampered = pbkdf2Bytes.ToArray();
+            tampered[^1] ^= 0xFF;
+            Assert.Throws<VaultCryptoException>(() => readOnlyStore.VerifyEncryptedBackup(tampered, "backup-verify-pass"));
+            Assert.Throws<VaultCryptoException>(() => readOnlyStore.VerifyEncryptedBackup("not-a-valid-vault"u8, "backup-verify-pass"));
+
+            // Live vault file on disk was completely untouched
+            Assert.Equal(liveBefore, File.ReadAllBytes(livePath));
+            Assert.Single(Directory.GetFiles(dir, "*.nook"));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void VaultSavePhase_Navigation_Filters_Sort_And_SettingsCompat_ResolveAccurately()
+    {
+        // All 5 save phases
+        var saved = VaultSavePhase.Resolve(isSaving: false, hasUnsavedEdits: false, lastError: null);
+        Assert.Equal(VaultSavePhaseKind.Saved, saved.Kind);
+        Assert.Equal("Saved", saved.Label);
+
+        var saving = VaultSavePhase.Resolve(isSaving: true, hasUnsavedEdits: true, lastError: null);
+        Assert.Equal(VaultSavePhaseKind.Saving, saving.Kind);
+        Assert.Equal("Saving…", saving.Label);
+
+        var unsaved = VaultSavePhase.Resolve(isSaving: false, hasUnsavedEdits: true, lastError: null);
+        Assert.Equal(VaultSavePhaseKind.Unsaved, unsaved.Kind);
+        Assert.Equal("Unsaved changes", unsaved.Label);
+
+        var paused = VaultSavePhase.Resolve(isSaving: false, hasUnsavedEdits: true, lastError: "Vault changed on disk; sync conflict detected. Preserve both files.");
+        Assert.Equal(VaultSavePhaseKind.Paused, paused.Kind);
+        Assert.Equal("Saving paused", paused.Label);
+        Assert.True(paused.IsConflictPaused);
+
+        var failed = VaultSavePhase.Resolve(isSaving: false, hasUnsavedEdits: true, lastError: "Disk full (ERROR_DISK_FULL).");
+        Assert.Equal(VaultSavePhaseKind.Failed, failed.Kind);
+        Assert.Equal("Couldn't save", failed.Label);
+        Assert.True(failed.IsErrorOrPaused);
+        Assert.False(failed.IsConflictPaused);
+
+        // Layout width breakpoints
+        Assert.Equal(WorkspaceColumnLayout.ThreeColumn, WorkspaceColumnLayoutHelper.ForWidth(1024));
+        Assert.Equal(WorkspaceColumnLayout.ThreeColumn, WorkspaceColumnLayoutHelper.ForWidth(960));
+        Assert.Equal(WorkspaceColumnLayout.ListAndDetail, WorkspaceColumnLayoutHelper.ForWidth(959));
+        Assert.Equal(WorkspaceColumnLayout.ListAndDetail, WorkspaceColumnLayoutHelper.ForWidth(760));
+        Assert.Equal(WorkspaceColumnLayout.SinglePane, WorkspaceColumnLayoutHelper.ForWidth(759));
+        Assert.Equal(WorkspaceColumnLayout.SinglePane, WorkspaceColumnLayoutHelper.ForWidth(680));
+
+        // Navigation, filtering & sorting
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+        var n1 = new NoteItem
+        {
+            Title = "Zeta Login",
+            Folder = "Work",
+            Category = NoteCategory.Login,
+            IsPinned = true,
+            UpdatedAt = now.AddMinutes(-5),
+            Secrets =
+            [
+                new SecretEntry { Label = "Password", Value = "SharedSecret123!", IsMaskedByDefault = true },
+                new SecretEntry { Label = "2FA", Value = "otpauth://totp/Zeta:a?secret=JBSWY3DPEHPK3PXP", IsMaskedByDefault = true }
+            ]
+        };
+        var n2 = new NoteItem
+        {
+            Title = "Alpha API",
+            Folder = "Work",
+            Category = NoteCategory.ApiKey,
+            UpdatedAt = now,
+            Secrets =
+            [
+                new SecretEntry { Label = "Token", Value = "SharedSecret123!", IsMaskedByDefault = true, ExpiresAt = now.AddDays(3) }
+            ]
+        };
+        var n3 = new NoteItem { Title = "Deleted", DeletedAt = now.AddDays(-1) };
+        var all = new[] { n1, n2, n3 };
+        var reused = VaultHygiene.ReusedSecretIds(all);
+
+        Assert.Single(VaultNoteListQuery.FilterAndSort(all, VaultNavigation.Favorites, "", NoteListFilter.All, NoteListSortOrder.UpdatedDescending, reused, now));
+        Assert.Single(VaultNoteListQuery.FilterAndSort(all, VaultNavigation.Trash, "", NoteListFilter.All, NoteListSortOrder.UpdatedDescending, reused, now));
+        Assert.Equal(2, VaultNoteListQuery.FilterAndSort(all, VaultNavigation.ForFolder("work"), "", NoteListFilter.All, NoteListSortOrder.UpdatedDescending, reused, now).Count);
+        Assert.Single(VaultNoteListQuery.FilterAndSort(all, VaultNavigation.All, "", NoteListFilter.Has2FA, NoteListSortOrder.UpdatedDescending, reused, now));
+        Assert.Single(VaultNoteListQuery.FilterAndSort(all, VaultNavigation.All, "", NoteListFilter.Expiring, NoteListSortOrder.UpdatedDescending, reused, now));
+        Assert.Equal(2, VaultNoteListQuery.FilterAndSort(all, VaultNavigation.All, "", NoteListFilter.Reused, NoteListSortOrder.UpdatedDescending, reused, now).Count);
+
+        // AppSettings backwards compatibility for legacy JSON missing new properties
+        const string legacySettingsJson = """{"Theme":"matcha","HideOnOutsideClick":true}""";
+        var decoded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(legacySettingsJson);
+        Assert.NotNull(decoded);
+        Assert.Equal(PastelTheme.Matcha, decoded.Theme);
+        Assert.False(decoded.RequireBiometricUnlock);
+        Assert.False(decoded.IsQuickLaunchCollapsed);
+
+        decoded.RequireBiometricUnlock = true;
+        decoded.IsQuickLaunchCollapsed = true;
+        var roundtripped = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(
+            System.Text.Json.JsonSerializer.Serialize(decoded));
+        Assert.NotNull(roundtripped);
+        Assert.True(roundtripped.RequireBiometricUnlock);
+        Assert.True(roundtripped.IsQuickLaunchCollapsed);
+    }
+
+    [Fact]
+    public void PastelThemes_AllNinePalettes_MeetWcagAaContrastRequirements()
+    {
+        var themes = Enum.GetValues<PastelTheme>();
+        Assert.Equal(9, themes.Length);
+
+        foreach (var theme in themes)
+        {
+            var p = theme.Palette();
+            var baseCanvas = new PastelColor(p.WindowBackground.R, p.WindowBackground.G, p.WindowBackground.B, 255);
+            var surfaces = new (string Name, PastelColor Color)[]
+            {
+                ("WindowBackground", baseCanvas),
+                ("HeaderBackground", p.HeaderBackground.CompositeOver(baseCanvas)),
+                ("SidebarBackground", p.SidebarBackground.CompositeOver(baseCanvas)),
+                ("EditorBackground", p.EditorBackground.CompositeOver(baseCanvas)),
+                ("IdleCard", p.IdleCard.CompositeOver(baseCanvas)),
+                ("SelectedCard", p.SelectedCard.CompositeOver(baseCanvas)),
+                ("SecretRowBackground", p.SecretRowBackground.CompositeOver(baseCanvas))
+            };
+
+            foreach (var (name, bg) in surfaces)
+            {
+                var primaryRatio = PastelColor.ContrastRatio(p.PrimaryInk, bg);
+                Assert.True(primaryRatio >= 7.0, $"{theme}: PrimaryInk on {name} was {primaryRatio:0.00}:1 (< 7.0:1)");
+
+                var secondaryRatio = PastelColor.ContrastRatio(p.SecondaryInk, bg);
+                Assert.True(secondaryRatio >= 4.5, $"{theme}: SecondaryInk on {name} was {secondaryRatio:0.00}:1 (< 4.5:1)");
+            }
+
+            var accentOnEditor = PastelColor.ContrastRatio(p.Accent, p.EditorBackground.CompositeOver(baseCanvas));
+            Assert.True(accentOnEditor >= 4.5, $"{theme}: Accent on EditorBackground was {accentOnEditor:0.00}:1 (< 4.5:1)");
+
+            var accentOnSoft = PastelColor.ContrastRatio(p.Accent, p.AccentSoft.CompositeOver(baseCanvas));
+            Assert.True(accentOnSoft >= 4.5, $"{theme}: Accent on AccentSoft was {accentOnSoft:0.00}:1 (< 4.5:1)");
+
+            var accentOnSelected = PastelColor.ContrastRatio(p.Accent, p.SelectedCard.CompositeOver(baseCanvas));
+            Assert.True(accentOnSelected >= 4.5, $"{theme}: Accent on SelectedCard was {accentOnSelected:0.00}:1 (< 4.5:1)");
+
+            var onAccentFg = theme.IsDark() ? baseCanvas : PastelColor.FromHex(0xFFFFFF);
+            var onAccentRatio = PastelColor.ContrastRatio(onAccentFg, p.Accent);
+            Assert.True(onAccentRatio >= 4.5, $"{theme}: Foreground on solid Accent was {onAccentRatio:0.00}:1 (< 4.5:1)");
         }
     }
 }

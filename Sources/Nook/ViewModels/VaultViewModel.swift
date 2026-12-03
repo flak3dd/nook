@@ -75,6 +75,13 @@ public final class VaultViewModel {
     public var isSaving = false
     public var hasUnsavedEdits = false
     public var navigation: VaultNavigation = .all
+    public var listSortOrder: NoteListSortOrder = .updatedDescending
+    public var listFilter: NoteListFilter = .all
+    public var isQuickPastePickerPresented: Bool = false
+    public var quickPastePickerKeepOpen: Bool = false
+    public var isConflictSheetPresented: Bool = false
+    public var diskConflictSummary: VaultDiskConflictSummary?
+    public var lastBackupVerificationResult: BackupVerificationResult?
     public var narrowShowsDetail = false
     public var revealedSecretIDs: Set<UUID> = []
     public private(set) var vaultRevision: Int = 0
@@ -340,15 +347,55 @@ public final class VaultViewModel {
     }
 
     public var listedNotes: [NoteItem] {
-        notes
-            .filter { navigation.includes($0) && $0.matches(query: searchQuery) }
+        let reused = reusedSecretIDs
+        return notes
+            .filter { note in
+                guard navigation.includes(note) && note.matches(query: searchQuery) else { return false }
+                return matchesListFilter(note, filter: listFilter, reusedSet: reused)
+            }
             .sorted { lhs, rhs in
                 if navigation == .trash {
                     return (lhs.deletedAt ?? .distantPast) > (rhs.deletedAt ?? .distantPast)
                 }
-                if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
-                return lhs.updatedAt > rhs.updatedAt
+                switch listSortOrder {
+                case .updatedDescending:
+                    if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
+                    return lhs.updatedAt > rhs.updatedAt
+                case .titleAscending:
+                    if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
+                    let lTitle = lhs.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rTitle = rhs.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cmp = lTitle.localizedCaseInsensitiveCompare(rTitle)
+                    return cmp == .orderedSame ? lhs.updatedAt > rhs.updatedAt : cmp == .orderedAscending
+                case .category:
+                    let cmp = lhs.category.displayName.localizedCaseInsensitiveCompare(rhs.category.displayName)
+                    if cmp != .orderedSame { return cmp == .orderedAscending }
+                    if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
+                    return lhs.updatedAt > rhs.updatedAt
+                }
             }
+    }
+
+    public func matchesListFilter(_ note: NoteItem, filter: NoteListFilter, reusedSet: Set<UUID>? = nil) -> Bool {
+        switch filter {
+        case .all:
+            return true
+        case .has2FA:
+            return note.secrets.contains { TOTPGenerator.configuration(for: $0) != nil }
+        case .expiring:
+            return note.urgentExpiryState() != nil
+        case .reused:
+            return noteHasReusedSecret(note, reusedSet: reusedSet)
+        }
+    }
+
+    public func sectionFilterCount(_ filter: NoteListFilter) -> Int {
+        let reused = reusedSecretIDs
+        return notes.filter { note in
+            navigation.includes(note)
+                && note.matches(query: searchQuery)
+                && matchesListFilter(note, filter: filter, reusedSet: reused)
+        }.count
     }
 
     public var palette: PastelPalette {
@@ -412,6 +459,12 @@ public final class VaultViewModel {
     public var quickPasteTargetSecret: SecretEntry? {
         guard let note = selectedNote else { return nil }
         return note.bestMatchingSecret(for: searchQuery)
+    }
+
+    /// Explicit Quick-Paste resolution that avoids guessing when multiple secrets could match.
+    public var quickPasteResolution: QuickPasteResolution {
+        guard let note = selectedNote ?? listedNotes.first else { return .none }
+        return note.resolveQuickPaste(for: searchQuery)
     }
 
     /// Memoized set of masked secret IDs reused across 2+ distinct notes (O(1) on repeat reads).
@@ -629,11 +682,22 @@ public final class VaultViewModel {
         return plan.message
     }
 
+    public func verifyEncryptedBackup(from url: URL, passphrase: String) throws -> BackupVerificationResult {
+        let data = try Data(contentsOf: url)
+        let result = try vaultStore.verifyEncryptedBackup(from: data, passphrase: passphrase)
+        lastBackupVerificationResult = result
+        updateSettings { settings in
+            settings.backupVerification = .restoreTested
+        }
+        return result
+    }
+
     // MARK: - Keyboard Quick-Paste (`Search -> Return`)
 
     public func updateSearchQuery(_ newValue: String) {
         searchQuery = newValue
-        let matches = filteredNotes
+        isQuickPastePickerPresented = false
+        let matches = listedNotes
         if let current = selectedNoteID, matches.contains(where: { $0.id == current }) {
             return
         }
@@ -643,23 +707,46 @@ public final class VaultViewModel {
     public func performQuickPasteFromSearch(keepOpen: Bool = false) {
         guard !isLocked else { return }
         if selectedNote == nil {
-            selectedNoteID = filteredNotes.first?.id
+            selectedNoteID = listedNotes.first?.id
         }
         guard let note = selectedNote else { return }
 
-        if let secret = note.bestMatchingSecret(for: searchQuery) {
+        switch note.resolveQuickPaste(for: searchQuery) {
+        case .confident(let secret):
+            isQuickPastePickerPresented = false
             copySecret(secret)
-        } else {
+            if settings.quickPasteAutoDismiss && !keepOpen {
+                searchQuery = ""
+                onRequestDismissAndReturnFocus?()
+            }
+        case .ambiguous:
+            quickPastePickerKeepOpen = keepOpen
+            isQuickPastePickerPresented = true
+            narrowShowsDetail = true
+        case .noteBody:
             let trimmedBody = note.body.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedBody.isEmpty else { return }
+            isQuickPastePickerPresented = false
             clipboardManager.copySecret(
                 trimmedBody,
                 label: note.title.isEmpty ? "Note" : note.title,
                 clearAfter: settings.clipboardClear
             )
+            if settings.quickPasteAutoDismiss && !keepOpen {
+                searchQuery = ""
+                onRequestDismissAndReturnFocus?()
+            }
+        case .none:
+            isQuickPastePickerPresented = false
+            narrowShowsDetail = true
         }
+    }
 
-        if settings.quickPasteAutoDismiss && !keepOpen {
+    public func pickQuickPasteSecret(_ entry: SecretEntry) {
+        guard !isLocked else { return }
+        isQuickPastePickerPresented = false
+        copySecret(entry)
+        if settings.quickPasteAutoDismiss && !quickPastePickerKeepOpen {
             searchQuery = ""
             onRequestDismissAndReturnFocus?()
         }
@@ -670,12 +757,32 @@ public final class VaultViewModel {
     public func selectNote(_ id: UUID) {
         flushSave()
         selectedNoteID = id
+        isQuickPastePickerPresented = false
         revealedSecretIDs.removeAll()
         captureSecretBaselines()
     }
 
+    public func moveNote(_ id: UUID, toFolder rawFolder: String?) {
+        guard !isLocked, let idx = notes.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = rawFolder?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target: String? = (trimmed?.isEmpty == false) ? trimmed : nil
+        guard notes[idx].normalizedFolder != target else { return }
+        notes[idx].folder = target
+        notes[idx].deletedAt = nil
+        notes[idx].updatedAt = Date()
+        if let target {
+            collapsedFolders.remove(target)
+        }
+        scheduleSave()
+        if let target {
+            showSmartSortBanner("Moved note to '\(target)'")
+        } else {
+            showSmartSortBanner("Removed note from folder")
+        }
+    }
+
     public func stepSelection(delta: Int) {
-        let list = filteredNotes
+        let list = listedNotes
         guard !list.isEmpty else { return }
         if let currentID = selectedNoteID,
            let idx = list.firstIndex(where: { $0.id == currentID }) {
@@ -1078,6 +1185,9 @@ public final class VaultViewModel {
         }
         if collapsedFolders.remove(oldName) != nil, let target {
             collapsedFolders.insert(target)
+        }
+        if navigation == .folder(oldName) {
+            navigation = target.map { .folder($0) } ?? .all
         }
         scheduleSave()
     }

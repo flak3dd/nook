@@ -54,6 +54,10 @@ struct MainPanelView: View {
                 Divider()
                     .overlay(Color(pastel: palette.border).opacity(0.65))
 
+                if !viewModel.isLocked {
+                    VaultSaveRecoveryBanner(viewModel: viewModel)
+                }
+
                 mainContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .animation(NookMotion.resolve(NookMotion.smooth, reduceMotion: reduceMotion), value: activeSurface)
@@ -110,8 +114,20 @@ struct MainPanelView: View {
                 .transition(.opacity)
                 .zIndex(20)
             }
+
+            if viewModel.isConflictSheetPresented {
+                ZStack {
+                    Color.black.opacity(palette.isDark ? 0.50 : 0.28)
+                        .ignoresSafeArea()
+                    SaveConflictSheet(viewModel: viewModel)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
+                }
+                .transition(.opacity)
+                .zIndex(25)
+            }
         }
         .animation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion), value: viewModel.pendingDeletion != nil)
+        .animation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion), value: viewModel.isConflictSheetPresented)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -140,12 +156,12 @@ struct MainPanelView: View {
 
     private var topToolbar: some View {
         HStack(spacing: 10) {
-            // App Badge + Top-Bar "Nook Pallet" Workspace Selector
+            // App Badge + Top-Bar Vault Selector
             HStack(spacing: 7) {
                 NookLogoView(palette: palette, size: 24)
 
                 Menu {
-                    Section("Nook Pallets (Vault Profiles)") {
+                    Section("Vaults") {
                         ForEach(viewModel.settings.vaultProfiles) { profile in
                             Button {
                                 viewModel.switchProfile(profile)
@@ -168,13 +184,13 @@ struct MainPanelView: View {
                         newPalletTheme = nil
                         isCreatingPallet = true
                     } label: {
-                        Label("New Nook Pallet…", systemImage: "plus.rectangle.on.folder")
+                        Label("New Vault…", systemImage: "plus.rectangle.on.folder")
                     }
 
                     Button {
                         viewModel.openExternalVaultProfile()
                     } label: {
-                        Label("Open Existing .nook Vault…", systemImage: "folder.badge.plus")
+                        Label("Add Existing .nook Vault…", systemImage: "folder.badge.plus")
                     }
 
                     Button {
@@ -184,7 +200,7 @@ struct MainPanelView: View {
                         Label("Rename '\(viewModel.activeProfile.name)'…", systemImage: "pencil")
                     }
 
-                    Menu("Pallet Color Theme") {
+                    Menu("Vault Color Theme") {
                         Button {
                             viewModel.setProfileTheme(nil, for: viewModel.activeProfile.id)
                         } label: {
@@ -237,7 +253,8 @@ struct MainPanelView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Nook Pallet selector — instantly switch between isolated encrypted vaults & themes")
+                .accessibilityLabel("Active vault \(viewModel.activeProfile.name)")
+                .help("Vault selector — switch between isolated encrypted vaults & themes")
                 .popover(isPresented: $isCreatingPallet, arrowEdge: .bottom) {
                     newPalletPopover
                 }
@@ -287,27 +304,17 @@ struct MainPanelView: View {
                     return .handled
                 }
 
-                if !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   let target = viewModel.quickPasteTargetSecret {
-                    let isTOTP = TOTPGenerator.configuration(for: target) != nil
-                    Button {
-                        viewModel.performQuickPasteFromSearch(keepOpen: false)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("⏎")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            Text(isTOTP ? "Copy 2FA" : target.label)
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .lineLimit(1)
+                if !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    quickPasteStatusChip
+                        .popover(
+                            isPresented: Binding(
+                                get: { viewModel.isQuickPastePickerPresented },
+                                set: { viewModel.isQuickPastePickerPresented = $0 }
+                            ),
+                            arrowEdge: .bottom
+                        ) {
+                            quickPasteFieldPickerPopover
                         }
-                        .foregroundStyle(Color(pastel: palette.accent))
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(Color(pastel: palette.accentSoft), in: Capsule())
-                    }
-                    .buttonStyle(.nookTactile)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
-                    .help("Press Return to copy and return focus to your previous app (Shift+Return keeps Nook open)")
                 }
 
                 if !viewModel.searchQuery.isEmpty {
@@ -375,60 +382,62 @@ struct MainPanelView: View {
                     .frame(width: 1, height: 20)
                     .padding(.horizontal, 2)
 
-                Button {
-                    viewModel.openSmartImport(mode: .paste)
-                } label: {
-                    let isPasteActive = viewModel.isSmartImportPresented && viewModel.smartImportMode == .paste
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color(pastel: isPasteActive ? palette.accent : palette.secondaryInk))
-                        .frame(width: 32, height: 32)
-                        .background(
-                            Color(pastel: isPasteActive ? palette.accentSoft : palette.idleCard),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                }
-                .buttonStyle(.nookTactile)
-                .disabled(viewModel.isLocked)
-                .accessibilityLabel("Smart credential import")
-                .help("Smart credential import (⌘⇧N)")
+                // Labeled Tools Menu (keeps secondary tools accessible without crowding the header)
+                let isToolActive = viewModel.isSmartImportPresented || viewModel.isSecurityHealthPresented
+                Menu {
+                    Button {
+                        viewModel.openSmartImport(mode: .paste)
+                    } label: {
+                        Label("Smart Credential Import (⌘⇧N)", systemImage: "sparkles")
+                    }
 
-                Button {
-                    viewModel.openSmartImport(mode: .directoryScan)
-                } label: {
-                    let isScanActive = viewModel.isSmartImportPresented && viewModel.smartImportMode == .directoryScan
-                    Image(systemName: "folder.badge.gearshape")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color(pastel: isScanActive ? palette.accent : palette.secondaryInk))
-                        .frame(width: 32, height: 32)
-                        .background(
-                            Color(pastel: isScanActive ? palette.accentSoft : palette.idleCard),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                }
-                .buttonStyle(.nookTactile)
-                .disabled(viewModel.isLocked)
-                .accessibilityLabel("Scan directory for secrets")
-                .help("Scan directory for keys, APIs & .env configs (⌘⇧D)")
+                    Button {
+                        viewModel.openSmartImport(mode: .directoryScan)
+                    } label: {
+                        Label("Scan Directory for Secrets (⌘⇧D)", systemImage: "folder.badge.gearshape")
+                    }
 
-                Button {
-                    viewModel.isSettingsPresented = false
-                    viewModel.isSmartImportPresented = false
-                    viewModel.isSecurityHealthPresented.toggle()
+                    Button {
+                        viewModel.openSmartImport(mode: .envDiff)
+                    } label: {
+                        Label("Compare Against Local .env…", systemImage: "arrow.left.arrow.right")
+                    }
+
+                    Divider()
+
+                    Button {
+                        viewModel.isSettingsPresented = false
+                        viewModel.isSmartImportPresented = false
+                        viewModel.isSecurityHealthPresented.toggle()
+                    } label: {
+                        Label("Security Health & Expiry Alerts", systemImage: "checkmark.shield")
+                    }
                 } label: {
-                    Image(systemName: "checkmark.shield")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color(pastel: viewModel.isSecurityHealthPresented ? palette.accent : palette.secondaryInk))
-                        .frame(width: 32, height: 32)
-                        .background(
-                            Color(pastel: viewModel.isSecurityHealthPresented ? palette.accentSoft : palette.idleCard),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
+                    HStack(spacing: 4) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Tools")
+                            .font(.nook(size: 12, weight: .semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                    }
+                    .foregroundStyle(Color(pastel: isToolActive ? palette.accent : palette.primaryInk))
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 32)
+                    .background(
+                        Color(pastel: isToolActive ? palette.accentSoft : palette.idleCard),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color(pastel: isToolActive ? palette.accent : palette.border).opacity(0.65), lineWidth: 0.9)
+                    )
                 }
-                .buttonStyle(.nookTactile)
+                .menuStyle(.borderlessButton)
+                .fixedSize()
                 .disabled(viewModel.isLocked)
-                .accessibilityLabel("Security health")
-                .help("Security Health Dashboard & Expiry Alerts")
+                .accessibilityLabel("Vault tools")
+                .help("Smart Import (⌘⇧N), Scan Directory (⌘⇧D), .env Diff & Security Health")
 
                 // Quick Pastel Palette Menu (Light + Dark Pastels + Auto System Mode)
                 Menu {
@@ -840,14 +849,163 @@ struct MainPanelView: View {
         .accessibilityHidden(true)
     }
 
+    @ViewBuilder
+    private var quickPasteStatusChip: some View {
+        switch viewModel.quickPasteResolution {
+        case .confident(let target):
+            let isTOTP = TOTPGenerator.configuration(for: target) != nil
+            let noteTitle = (viewModel.selectedNote ?? viewModel.listedNotes.first)?.title
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let fieldName = isTOTP ? "2FA" : (target.label.isEmpty ? "Secret" : target.label)
+            let chipLabel = noteTitle.isEmpty ? fieldName : "\(noteTitle) · \(fieldName)"
+            Button {
+                viewModel.performQuickPasteFromSearch(keepOpen: false)
+            } label: {
+                HStack(spacing: 3) {
+                    Text("⏎")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    Text(chipLabel)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color(pastel: palette.accent))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color(pastel: palette.accentSoft), in: Capsule())
+            }
+            .buttonStyle(.nookTactile)
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+            .accessibilityLabel("Copy \(fieldName) from \(noteTitle.isEmpty ? "selected note" : noteTitle)")
+            .help("Press Return to copy \(fieldName) and return to your previous app (Shift+Return keeps Nook open)")
+
+        case .ambiguous(let candidates):
+            Button {
+                viewModel.quickPastePickerKeepOpen = NSEvent.modifierFlags.contains(.shift)
+                viewModel.isQuickPastePickerPresented = true
+            } label: {
+                HStack(spacing: 3) {
+                    Text("⏎")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    Text("Choose field (\(candidates.count))")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color(pastel: palette.accent))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color(pastel: palette.accentSoft), in: Capsule())
+                .overlay(
+                    Capsule().stroke(Color(pastel: palette.accent).opacity(0.45), lineWidth: 0.9)
+                )
+            }
+            .buttonStyle(.nookTactile)
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+            .accessibilityLabel("Choose which field to copy (\(candidates.count) options)")
+            .help("Multiple fields match — press Return or click to choose which field to copy")
+
+        case .noteBody:
+            Button {
+                viewModel.performQuickPasteFromSearch(keepOpen: false)
+            } label: {
+                HStack(spacing: 3) {
+                    Text("⏎")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    Text("Copy note")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color(pastel: palette.accent))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color(pastel: palette.accentSoft), in: Capsule())
+            }
+            .buttonStyle(.nookTactile)
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+            .accessibilityLabel("Copy note text")
+
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private var quickPasteFieldPickerPopover: some View {
+        let noteTitle = (viewModel.selectedNote ?? viewModel.listedNotes.first)?.title
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Selected item"
+        let candidates: [SecretEntry] = {
+            if case .ambiguous(let list) = viewModel.quickPasteResolution {
+                return list
+            }
+            return []
+        }()
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color(pastel: palette.accent))
+                Text("Choose field to copy")
+                    .font(.nook(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color(pastel: palette.primaryInk))
+            }
+            Text(noteTitle.isEmpty ? "Selected item" : noteTitle)
+                .font(.nook(size: 11.5))
+                .foregroundStyle(Color(pastel: palette.secondaryInk))
+                .lineLimit(1)
+
+            Divider().overlay(Color(pastel: palette.border).opacity(0.5))
+
+            VStack(spacing: 4) {
+                ForEach(candidates) { entry in
+                    let isTOTP = TOTPGenerator.configuration(for: entry) != nil
+                    let label = entry.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Secret" : entry.label
+                    Button {
+                        viewModel.pickQuickPasteSecret(entry)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: isTOTP ? "clock.badge.checkmark" : (entry.isMaskedByDefault ? "key.fill" : "text.alignleft"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color(pastel: palette.accent))
+                                .frame(width: 16)
+                            Text(label)
+                                .font(.nook(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Color(pastel: palette.primaryInk))
+                                .lineLimit(1)
+                            Spacer()
+                            Text(isTOTP ? "Copy 2FA" : "Copy")
+                                .font(.nook(size: 11, weight: .semibold))
+                                .foregroundStyle(Color(pastel: palette.accent))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color(pastel: palette.accentSoft), in: Capsule())
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                        .background(Color(pastel: palette.secretRowBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color(pastel: palette.border).opacity(0.65), lineWidth: 0.9)
+                        )
+                    }
+                    .buttonStyle(.nookCard)
+                    .nookControl("Copy \(label) for \(noteTitle)", hint: "Copies this masked field to the clipboard")
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 270)
+        .background(Color(pastel: palette.windowBackground))
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+    }
+
     private var newPalletPopover: some View {
         let icons = ["🌸", "💼", "✈", "🔐", "🧪", "🛠", "🌙", "🎨"]
         return VStack(alignment: .leading, spacing: 10) {
-            Text("New Nook Pallet (Isolated Vault)")
+            Text("New Isolated Vault")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(Color(pastel: palette.primaryInk))
 
-            TextField("Pallet name (e.g. Work, Client A, Travel)…", text: $newPalletName)
+            TextField("Vault name (e.g. Work, Client A, Travel)…", text: $newPalletName)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12))
 
@@ -879,7 +1037,7 @@ struct MainPanelView: View {
                 Button("Cancel") { isCreatingPallet = false }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5))
-                Button("Create Pallet") {
+                Button("Create Vault") {
                     viewModel.createProfile(name: newPalletName, icon: newPalletIcon, theme: newPalletTheme)
                     isCreatingPallet = false
                 }
@@ -894,9 +1052,9 @@ struct MainPanelView: View {
 
     private var renamePalletPopover: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Rename Nook Pallet")
+            Text("Rename Vault")
                 .font(.system(size: 12.5, weight: .semibold))
-            TextField("Pallet name…", text: $renamePalletDraft, onCommit: {
+            TextField("Vault name…", text: $renamePalletDraft, onCommit: {
                 viewModel.renameActiveProfile(to: renamePalletDraft)
                 isRenamingPallet = false
             })

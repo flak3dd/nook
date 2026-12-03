@@ -51,6 +51,7 @@ internal sealed partial class MainWindow : Window
         _outerFrame.BorderBrush = BrushOf(p.Border);
 
         RebuildToolbar();
+        RebuildRecoveryBanner();
         RebuildMainContent();
         RebuildQuickLaunchBar();
         RebuildFooter();
@@ -74,23 +75,23 @@ internal sealed partial class MainWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        // Left: Logo + Top-Bar "Nook Pallet" Profile Switcher + Shortcut Pill
+        // Left: Logo + Top-Bar Vault Switcher + Shortcut Pill
         var brand = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var logo = new NookLogoControl(24);
         logo.Update(p);
         brand.Children.Add(logo);
 
         var activeProfile = _settings.EnsureActiveProfile();
-        WpfButton? palletBtn = null;
-        palletBtn = MakeActionButton($"{activeProfile.Icon} {activeProfile.Name} ▾", p.IdleCard, p.PrimaryInk, () =>
+        WpfButton? vaultBtn = null;
+        vaultBtn = MakeActionButton($"{activeProfile.Icon} {activeProfile.Name} ▾", p.IdleCard, p.PrimaryInk, () =>
         {
-            if (palletBtn is null) return;
-            var menu = BuildPalletSwitcherContextMenu();
-            menu.PlacementTarget = palletBtn;
+            if (vaultBtn is null) return;
+            var menu = BuildVaultSwitcherContextMenu();
+            menu.PlacementTarget = vaultBtn;
             menu.IsOpen = true;
-        }, !MustConcealVault, "Nook Pallet selector — switch isolated encrypted vaults & themes instantly");
-        palletBtn.Margin = new Thickness(7, 0, 5, 0);
-        brand.Children.Add(palletBtn);
+        }, !MustConcealVault, "Vault selector — switch isolated encrypted vaults & themes instantly");
+        vaultBtn.Margin = new Thickness(7, 0, 5, 0);
+        brand.Children.Add(vaultBtn);
 
         brand.Children.Add(MakePill(_settings.SummonShortcut.DisplayString, p.IdleCard, p.SecondaryInk, mono: true));
         Grid.SetColumn(brand, 0);
@@ -141,12 +142,12 @@ internal sealed partial class MainWindow : Window
                 _selectedNoteId = matches.FirstOrDefault()?.Id;
             }
             UpdateQuickPasteChip();
-            if (_overlay == OverlayMode.None && !_isLocked && _sidebarHost is not null && _editorHost is not null)
+            if (_overlay == OverlayMode.None && !_isLocked && !MustConcealVault && _listHost is not null)
             {
-                _sidebarHost.Child = BuildSidebar();
-                if (_selectedNoteId != prevSelected)
+                _listHost.Child = BuildItemList(showRailToggle: _currentLayout != WorkspaceColumnLayout.ThreeColumn);
+                if (_editorHost is not null && _selectedNoteId != prevSelected)
                 {
-                    _editorHost.Child = SelectedNote is { } activeNote ? BuildNoteEditor(activeNote) : BuildEmptyEditor();
+                    _editorHost.Child = BuildDetailContent(showBackButton: _currentLayout == WorkspaceColumnLayout.SinglePane);
                 }
             }
             else
@@ -211,13 +212,26 @@ internal sealed partial class MainWindow : Window
             Margin = new Thickness(5, 0, 5, 0),
             VerticalAlignment = VerticalAlignment.Center
         });
-        actions.Children.Add(MakeActionButton("✨", _overlay == OverlayMode.SmartImport && !_smartImportDirTab ? p.AccentSoft : p.IdleCard, p.Accent, () => OpenSmartImport(directoryTab: false), canAccessVault, "Smart Credential Import (Ctrl+Shift+N)"));
-        actions.Children.Add(MakeActionButton("📂", _overlay == OverlayMode.SmartImport && _smartImportDirTab ? p.AccentSoft : p.IdleCard, p.Accent, () => OpenSmartImport(directoryTab: true), canAccessVault, "Scan Directory for Keys, APIs & .env Configs (Ctrl+Shift+D)"));
-        actions.Children.Add(MakeActionButton("🛡", _overlay == OverlayMode.SecurityHealth ? p.AccentSoft : p.IdleCard, p.Accent, () =>
+        var toolsActive = _overlay is OverlayMode.SmartImport or OverlayMode.SecurityHealth;
+        WpfButton? toolsBtn = null;
+        toolsBtn = MakeActionButton("Tools ▾", toolsActive ? p.AccentSoft : p.IdleCard, toolsActive ? p.Accent : p.PrimaryInk, () =>
         {
-            _overlay = _overlay == OverlayMode.SecurityHealth ? OverlayMode.None : OverlayMode.SecurityHealth;
-            RebuildAll();
-        }, canAccessVault, "Security Health Dashboard & Expiry Alerts"));
+            if (toolsBtn is null) return;
+            var menu = new WpfContextMenu();
+            AddMenuItem(menu, "✨ Smart Credential Import…  (Ctrl+Shift+N)", () => OpenSmartImportTab(SmartImportTab.Paste));
+            AddMenuItem(menu, "📂 Scan Directory for Secrets…  (Ctrl+Shift+D)", () => OpenSmartImportTab(SmartImportTab.DirectoryScan));
+            AddMenuItem(menu, "📥 Import Password Manager Vault…", () => OpenSmartImportTab(SmartImportTab.VaultImport));
+            AddMenuItem(menu, "⇄ .env Drift Diff & Sync…", () => OpenSmartImportTab(SmartImportTab.EnvDiff));
+            menu.Items.Add(new Separator());
+            AddMenuItem(menu, "🛡 Security Health Dashboard", () =>
+            {
+                _overlay = _overlay == OverlayMode.SecurityHealth ? OverlayMode.None : OverlayMode.SecurityHealth;
+                RebuildAll();
+            });
+            menu.PlacementTarget = toolsBtn;
+            menu.IsOpen = true;
+        }, canAccessVault, "Vault tools: Smart Import, Directory Scan, .env Diff & Security Health");
+        actions.Children.Add(toolsBtn);
 
         // Quick Light / Dark Pastel Theme Menu Button
         WpfButton? themeBtn = null;
@@ -311,13 +325,52 @@ internal sealed partial class MainWindow : Window
         RebuildMainContent();
     }
 
-    // MARK: - Main Content Switcher
+    // MARK: - Persistent Recovery Banner & Main Content Switcher
+
+    private void RebuildRecoveryBanner()
+    {
+        if (_isLocked || MustConcealVault || (string.IsNullOrEmpty(_vaultError) && string.IsNullOrEmpty(_syncWarning)))
+        {
+            _recoveryBannerHost.Visibility = Visibility.Collapsed;
+            _recoveryBannerHost.Child = null;
+            return;
+        }
+
+        var detail = string.Join(" · ", new[] { _vaultError, _syncWarning }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        var phase = CurrentSavePhase();
+        _recoveryBannerHost.Visibility = Visibility.Visible;
+        _recoveryBannerHost.Child = SharedVaultUiBuilders.BuildPersistentRecoveryBanner(
+            phase: phase,
+            detailMessage: detail,
+            canRetrySave: _hasLoadedVault,
+            canExportRecovery: _hasLoadedVault,
+            theme: EffectiveTheme,
+            p: Palette,
+            onRetrySave: () =>
+            {
+                FlushSave();
+                if (_vaultError is null)
+                {
+                    _syncWarning = InspectSyncWarning(_vaultStore, _syncGuard);
+                }
+                RebuildAll();
+            },
+            onExportRecovery: ExportEncryptedRecoveryCopy,
+            onReviewConflict: phase.IsConflictPaused || !string.IsNullOrEmpty(_syncWarning)
+                ? () =>
+                {
+                    _overlay = OverlayMode.ConflictRecovery;
+                    RebuildAll();
+                }
+                : null);
+    }
 
     private void RebuildMainContent()
     {
         InvalidateVaultCaches();
         _liveTotpBindings.Clear();
-        _sidebarHost = null;
+        _railHost = null;
+        _listHost = null;
         _editorHost = null;
 
         if (MustConcealVault)
@@ -339,7 +392,8 @@ internal sealed partial class MainWindow : Window
             OverlayMode.EndpointEditor => BuildEndpointEditorOverlay(),
             OverlayMode.SecretLifecycle => BuildSecretLifecycleOverlay(),
             OverlayMode.SecurityHealth => BuildSecurityHealthOverlay(),
-            _ => BuildNotesSplitCanvas()
+            OverlayMode.ConflictRecovery => BuildConflictRecoveryOverlay(),
+            _ => BuildWorkspaceCanvas()
         };
     }
 
@@ -403,16 +457,41 @@ internal sealed partial class MainWindow : Window
         _quickLaunchHost.Background = BrushOf(p.SidebarBackground, 0.9);
         _quickLaunchHost.BorderBrush = BrushOf(p.Border, 0.6);
         _quickLaunchHost.BorderThickness = new Thickness(0, 1, 0, 1);
-        _quickLaunchHost.Padding = new Thickness(14, 6, 14, 6);
+        _quickLaunchHost.Padding = new Thickness(14, _settings.IsQuickLaunchCollapsed ? 4 : 6, 14, _settings.IsQuickLaunchCollapsed ? 4 : 6);
 
         var dock = new DockPanel();
         var addBtn = MakePillButton("+ Endpoint", p.AccentSoft, p.Accent, () => OpenEndpointEditor(null));
         DockPanel.SetDock(addBtn, Dock.Right);
         dock.Children.Add(addBtn);
 
-        var refreshBtn = MakePillButton("⚡ Quick ↻", p.AccentSoft, p.SecondaryInk, () => _ = RefreshEndpointHealthAsync());
-        DockPanel.SetDock(refreshBtn, Dock.Left);
-        dock.Children.Add(refreshBtn);
+        if (_settings.IsQuickLaunchCollapsed)
+        {
+            var expandBtn = MakePillButton(
+                $"▸ ⚡ Quick Launch ({_quickLaunchItems.Count} endpoint{(_quickLaunchItems.Count == 1 ? "" : "s")})",
+                p.IdleCard,
+                p.SecondaryInk,
+                () =>
+                {
+                    _settings.IsQuickLaunchCollapsed = false;
+                    _settingsStore.Save(_settings);
+                    RebuildQuickLaunchBar();
+                });
+            expandBtn.HorizontalAlignment = WpfHorizontalAlignment.Left;
+            dock.Children.Add(expandBtn);
+            _quickLaunchHost.Child = dock;
+            return;
+        }
+
+        var leftControls = new StackPanel { Orientation = WpfOrientation.Horizontal };
+        leftControls.Children.Add(MakePillButton("▾", p.IdleCard, p.SecondaryInk, () =>
+        {
+            _settings.IsQuickLaunchCollapsed = true;
+            _settingsStore.Save(_settings);
+            RebuildQuickLaunchBar();
+        }));
+        leftControls.Children.Add(MakePillButton("⚡ Quick ↻", p.AccentSoft, p.SecondaryInk, () => _ = RefreshEndpointHealthAsync()));
+        DockPanel.SetDock(leftControls, Dock.Left);
+        dock.Children.Add(leftControls);
 
         var strip = new StackPanel { Orientation = WpfOrientation.Horizontal, Margin = new Thickness(6, 0, 6, 0) };
         for (var i = 0; i < _quickLaunchItems.Count; i++)
@@ -491,19 +570,27 @@ internal sealed partial class MainWindow : Window
         _footerHost.Padding = new Thickness(14, 6, 14, 6);
 
         var dock = new DockPanel();
-        var right = new StackPanel { Orientation = WpfOrientation.Horizontal };
+        var right = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(right, Dock.Right);
+        if (!MustConcealVault && !_isLocked && _hasLoadedVault)
+        {
+            var phaseBadge = SharedVaultUiBuilders.BuildSavePhaseBadge(CurrentSavePhase(), isReadOnly: false, p, UiFont, MonoFont);
+            phaseBadge.Margin = new Thickness(0, 0, 8, 0);
+            right.Children.Add(phaseBadge);
+        }
         right.Children.Add(new TextBlock
         {
             Text = MustConcealVault ? "NOT LOCKED" : _protectionMode == VaultProtectionMode.Passphrase ? "🛡 Zero-Key AES-256  ·  " : "🛡 DPAPI AES-256  ·  ",
             FontSize = 11,
             FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
             Foreground = MustConcealVault ? WpfBrushes.Crimson : BrushOf(p.Accent)
         });
         if (!MustConcealVault) right.Children.Add(new TextBlock
         {
-            Text = $"{_notes.Count} {(_notes.Count == 1 ? "note" : "notes")}",
+            Text = $"{ActiveNotes.Count} {(ActiveNotes.Count == 1 ? "note" : "notes")}",
             FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
             Foreground = BrushOf(p.SecondaryInk)
         });
         dock.Children.Add(right);
@@ -622,7 +709,7 @@ internal sealed partial class MainWindow : Window
         RebuildAll();
     }
 
-    private WpfContextMenu BuildPalletSwitcherContextMenu()
+    private WpfContextMenu BuildVaultSwitcherContextMenu()
     {
         var menu = new WpfContextMenu();
         var active = _settings.EnsureActiveProfile();
@@ -634,10 +721,10 @@ internal sealed partial class MainWindow : Window
         }
 
         menu.Items.Add(new Separator());
-        AddMenuItem(menu, "+ New Nook Pallet (Isolated Vault)…", () =>
+        AddMenuItem(menu, "+ New Vault (Isolated)…", () =>
         {
             _isPresentingDialog = true;
-            var name = WindowsPromptHelper.PromptText(this, "New Nook Pallet", "Enter a name for this isolated vault profile (e.g. Work, Client A, Travel):", "Work");
+            var name = WindowsPromptHelper.PromptText(this, "New Vault", "Enter a name for this isolated vault (e.g. Work, Client A, Travel):", "Work");
             _isPresentingDialog = false;
             if (string.IsNullOrWhiteSpace(name)) return;
             var id = Guid.NewGuid();
@@ -655,7 +742,7 @@ internal sealed partial class MainWindow : Window
             _settingsStore.Save(_settings);
             SwitchVaultProfile(profile);
         });
-        AddMenuItem(menu, "📂 Open Existing .nook Vault as Pallet…", () =>
+        AddMenuItem(menu, "📂 Open Existing .nook Vault…", () =>
         {
             var dlg = new Microsoft.Win32.OpenFileDialog { Title = "Open Existing .nook Vault", Filter = "Nook Vault (*.nook;*.nookbackup)|*.nook;*.nookbackup|All Files (*.*)|*.*" };
             _isPresentingDialog = true;
@@ -677,18 +764,18 @@ internal sealed partial class MainWindow : Window
         AddMenuItem(menu, $"✎ Rename '{active.Name}'…", () =>
         {
             _isPresentingDialog = true;
-            var renamed = WindowsPromptHelper.PromptText(this, "Rename Nook Pallet", "New name for this Nook Pallet:", active.Name);
+            var renamed = WindowsPromptHelper.PromptText(this, "Rename Vault", "New name for this Vault:", active.Name);
             _isPresentingDialog = false;
             if (string.IsNullOrWhiteSpace(renamed)) return;
             active.Name = renamed.Trim();
             _settingsStore.Save(_settings);
             RebuildToolbar();
         });
-        AddMenuItem(menu, "🎨 Pin Current Theme to This Pallet", () =>
+        AddMenuItem(menu, "🎨 Pin Current Theme to This Vault", () =>
         {
             active.Theme = _settings.Theme;
             _settingsStore.Save(_settings);
-            _smartBanner = $"Pinned {_settings.Theme.DisplayName()} theme to '{active.Name}' pallet";
+            _smartBanner = $"Pinned {_settings.Theme.DisplayName()} theme to '{active.Name}' vault";
             RebuildAll();
         });
         if (active.Id != VaultProfile.DefaultPrimaryId && _settings.VaultProfiles.Count > 1)
@@ -712,7 +799,7 @@ internal sealed partial class MainWindow : Window
         if (profile.Id == _settings.ActiveProfileId && _hasLoadedVault) return true;
         if (!FlushSave())
         {
-            ShowSaveFailure("Pallet switch cancelled", "Nook is still using the current pallet and your changes remain in memory. Fix the save error and try again.");
+            ShowSaveFailure("Vault switch cancelled", "Nook is still using the current vault and your changes remain in memory. Fix the save error and try again.");
             return false;
         }
         _probeCts?.Cancel();
@@ -740,21 +827,28 @@ internal sealed partial class MainWindow : Window
         _breachError = null;
         _selectedNoteId = null;
         _searchQuery = string.Empty;
-        _isViewingTrash = false;
+        _navigation = VaultNavigation.All;
+        _listFilter = NoteListFilter.All;
+        _narrowShowsDetail = false;
         _isPreviewMode = false;
         _overlay = OverlayMode.None;
         _hasLoadedVault = false;
+        _hasUnsavedEdits = false;
+        _isSaving = false;
         _unlockError = null;
         _vaultError = null;
         _syncWarning = null;
+        _lastBackupVerification = null;
+        _lastBackupVerificationError = null;
 
         _vaultStore = CreateVaultStoreForProfile(profile);
         _syncGuard = new VaultSyncGuard();
         _protectionMode = SafeDetectProtectionMode();
-        _isLocked = _protectionMode == VaultProtectionMode.Passphrase;
+        _isLocked = _protectionMode == VaultProtectionMode.Passphrase ||
+            (_protectionMode == VaultProtectionMode.Keychain && _settings.RequireBiometricUnlock && WindowsHelloService.CheckAvailability().IsAvailable);
 
         if (!_isLocked) LoadVaultIfNeeded();
-        _smartBanner = $"Switched to {profile.Icon} {profile.Name} pallet";
+        _smartBanner = $"Switched to {profile.Icon} {profile.Name} vault";
         RebuildAll();
         return true;
     }

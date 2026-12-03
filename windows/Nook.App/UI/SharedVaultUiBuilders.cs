@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using Nook.Core.Models;
 using Nook.Core.Services;
+using Nook.Core.Storage;
 using WpfButton = System.Windows.Controls.Button;
 using WpfCheckBox = System.Windows.Controls.CheckBox;
 using WpfComboBox = System.Windows.Controls.ComboBox;
@@ -600,5 +602,468 @@ internal static class SharedVaultUiBuilders
 
         dock.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body });
         return dock;
+    }
+
+    public static Border BuildRichNoteCard(
+        NoteItem note,
+        bool selected,
+        bool showFolderChip,
+        HashSet<Guid> reusedSet,
+        PastelTheme theme,
+        PastelPalette p,
+        WpfFontFamily uiFont,
+        WpfFontFamily monoFont,
+        Action onSelect,
+        WpfContextMenu contextMenu)
+    {
+        var card = new Border
+        {
+            Background = BrushOf(selected ? p.SelectedCard : p.IdleCard),
+            BorderBrush = BrushOf(selected ? p.Accent : p.Border, selected ? 0.8 : 0.55),
+            BorderThickness = new Thickness(selected ? 1.3 : 1.0),
+            CornerRadius = new CornerRadius(10),
+            Margin = new Thickness(0, 0, 0, 5),
+            Cursor = WpfCursors.Hand
+        };
+
+        var vStack = new StackPanel { Margin = new Thickness(11, 7, 9, 7) };
+        var titleRow = new DockPanel();
+
+        if (note.Secrets.Any(s => TotpGenerator.ConfigurationFor(s) is not null))
+        {
+            var totpPill = MakePill("2FA", p.AccentSoft, p.Accent, uiFont, monoFont, mono: true);
+            DockPanel.SetDock(totpPill, Dock.Right);
+            titleRow.Children.Add(totpPill);
+        }
+
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = (note.IsPinned ? "📌 " : "") + (string.IsNullOrWhiteSpace(note.Title) ? "Untitled Note" : note.Title),
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12.5,
+            Foreground = BrushOf(p.PrimaryInk),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        vStack.Children.Add(titleRow);
+
+        var (catDot, catBadgeBg) = note.Category.CategoryStyle();
+        var subRow = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
+        subRow.Children.Add(new Border
+        {
+            Background = BrushOf(catBadgeBg, theme.IsDark() ? 0.28 : 1.0),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(6, 1, 6, 1),
+            Margin = new Thickness(0, 0, 4, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = note.Category.DisplayName(),
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = BrushOf(theme.IsDark() ? p.PrimaryInk : catDot)
+            }
+        });
+
+        var populatedCount = note.Secrets.Count(s => !string.IsNullOrWhiteSpace(s.Value));
+        var summaryText = note.Secrets.Count > 0
+            ? $"{populatedCount}/{note.Secrets.Count} secret{(note.Secrets.Count == 1 ? "" : "s")}"
+            : (note.Mode == NoteMode.CredentialPaste ? "Credential Paste" : string.Empty);
+        if (summaryText.Length > 0)
+        {
+            subRow.Children.Add(new TextBlock
+            {
+                Text = summaryText,
+                FontSize = 10.8,
+                Foreground = BrushOf(p.SecondaryInk),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(2, 0, 5, 2)
+            });
+        }
+
+        if (showFolderChip && note.NormalizedFolder is { } folderName)
+        {
+            subRow.Children.Add(new Border
+            {
+                Background = BrushOf(p.HeaderBackground, 0.9),
+                BorderBrush = BrushOf(p.Border, 0.65),
+                BorderThickness = new Thickness(0.8),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(0, 0, 4, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = $"📁 {folderName}",
+                    FontSize = 10,
+                    Foreground = BrushOf(p.SecondaryInk),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = 110
+                }
+            });
+        }
+        vStack.Children.Add(subRow);
+
+        var hasReused = note.Secrets.Any(s => reusedSet.Contains(s.Id));
+        var urgent = note.UrgentExpiryState();
+        if (hasReused || urgent is not null)
+        {
+            var badges = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
+            if (urgent is { } ex)
+            {
+                var bg = ex.Kind == SecretExpiryKind.Expired ? PastelColor.FromHex(0xFCE0E4) : PastelColor.FromHex(0xFDEFD4);
+                var fg = ex.Kind == SecretExpiryKind.Expired ? PastelColor.FromHex(0x9E1E2E) : PastelColor.FromHex(0x8C4D0B);
+                badges.Children.Add(MakePill(ex.BadgeLabel, bg, fg, uiFont, monoFont));
+            }
+            if (hasReused)
+            {
+                badges.Children.Add(MakePill("Reused", PastelColor.FromHex(0xEFE0FA), PastelColor.FromHex(0x6E2E8F), uiFont, monoFont));
+            }
+            vStack.Children.Add(badges);
+        }
+
+        var stripe = new Border
+        {
+            Width = 3.5,
+            Background = BrushOf(catDot),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            CornerRadius = new CornerRadius(8, 0, 0, 8)
+        };
+        var contentGrid = new Grid();
+        contentGrid.Children.Add(vStack);
+        contentGrid.Children.Add(stripe);
+        card.Child = contentGrid;
+        card.MouseLeftButtonUp += (_, _) => onSelect();
+        card.ContextMenu = contextMenu;
+        return card;
+    }
+
+    public static Border BuildSavePhaseBadge(
+        VaultSavePhase phase,
+        bool isReadOnly,
+        PastelPalette p,
+        WpfFontFamily uiFont,
+        WpfFontFamily monoFont)
+    {
+        if (isReadOnly)
+        {
+            return MakePill("Read-only", PastelColor.FromHex(0xFCE4D6), PastelColor.FromHex(0x8F3609), uiFont, monoFont, mono: true);
+        }
+
+        return phase.Kind switch
+        {
+            VaultSavePhaseKind.Paused => MakePill($"⚠ {phase.Label}", PastelColor.FromHex(0xFDEFD4), PastelColor.FromHex(0x8C4D0B), uiFont, monoFont, mono: true),
+            VaultSavePhaseKind.Failed => MakePill($"⚠ {phase.Label}", PastelColor.FromHex(0xFCE0E4), PastelColor.FromHex(0x9E1E2E), uiFont, monoFont, mono: true),
+            VaultSavePhaseKind.Saving => MakePill(phase.Label, p.AccentSoft, p.Accent, uiFont, monoFont, mono: true),
+            VaultSavePhaseKind.Unsaved => MakePill(phase.Label, p.IdleCard, p.Accent, uiFont, monoFont, mono: true),
+            _ => MakePill($"✓ {phase.Label}", p.IdleCard, p.SecondaryInk, uiFont, monoFont, mono: true)
+        };
+    }
+
+    public static UIElement BuildPersistentRecoveryBanner(
+        VaultSavePhase phase,
+        string detailMessage,
+        bool canRetrySave,
+        bool canExportRecovery,
+        PastelTheme theme,
+        PastelPalette p,
+        Action onRetrySave,
+        Action onExportRecovery,
+        Action? onReviewConflict)
+    {
+        var isConflict = phase.IsConflictPaused;
+        var bg = theme.IsDark()
+            ? (isConflict ? PastelColor.FromHex(0x3B2B14) : PastelColor.FromHex(0x3F1B22))
+            : (isConflict ? PastelColor.FromHex(0xFFF3D9) : PastelColor.FromHex(0xFDE8EC));
+        var border = theme.IsDark()
+            ? (isConflict ? PastelColor.FromHex(0xA67428) : PastelColor.FromHex(0xB84758))
+            : (isConflict ? PastelColor.FromHex(0xD99B3B) : PastelColor.FromHex(0xD66B7B));
+        var fg = theme.IsDark()
+            ? (isConflict ? PastelColor.FromHex(0xFFE6B5) : PastelColor.FromHex(0xFFD5DC))
+            : (isConflict ? PastelColor.FromHex(0x754106) : PastelColor.FromHex(0x8A1A29));
+
+        var dock = new DockPanel();
+        var btns = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (canRetrySave)
+        {
+            btns.Children.Add(MakeStyledButton("Retry Save", p.IdleCard, p.PrimaryInk, border, onRetrySave, true, "Attempt saving in-memory changes to disk"));
+        }
+        if (canExportRecovery)
+        {
+            btns.Children.Add(MakeStyledButton("Export Encrypted Recovery Copy…", p.IdleCard, p.PrimaryInk, border, onExportRecovery, true, "Write an encrypted .nookbackup copy of in-memory changes without altering the primary vault"));
+        }
+        if (isConflict && onReviewConflict is not null)
+        {
+            btns.Children.Add(MakeStyledButton("Review & Resolve…", p.Accent, AccentForegroundFor(theme, p), p.Accent, onReviewConflict, true, "Inspect masked conflict details and choose how to recover safely"));
+        }
+        DockPanel.SetDock(btns, Dock.Right);
+        dock.Children.Add(btns);
+
+        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+        textStack.Children.Add(new TextBlock
+        {
+            Text = isConflict
+                ? "⚠ Saving paused — External vault change or conflict copy detected"
+                : "⚠ Couldn't save vault — Your changes remain safely in memory",
+            FontWeight = FontWeights.Bold,
+            FontSize = 11.8,
+            Foreground = BrushOf(fg)
+        });
+        textStack.Children.Add(new TextBlock
+        {
+            Text = detailMessage,
+            FontSize = 11,
+            Foreground = BrushOf(fg),
+            TextWrapping = TextWrapping.Wrap,
+            MaxHeight = 36,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        dock.Children.Add(textStack);
+
+        return new Border
+        {
+            Background = BrushOf(bg),
+            BorderBrush = BrushOf(border),
+            BorderThickness = new Thickness(0, 0, 0, 1.2),
+            Padding = new Thickness(14, 7, 14, 7),
+            Child = dock
+        };
+    }
+
+    public static UIElement BuildConflictRecoveryOverlay(
+        VaultDiskConflictSummary diskSummary,
+        string? conflictReason,
+        int memoryActiveNotes,
+        int memoryTrashedNotes,
+        int memorySecrets,
+        int memoryQuickLaunch,
+        string protectionLabel,
+        bool isReadOnly,
+        PastelTheme theme,
+        PastelPalette p,
+        WpfFontFamily monoFont,
+        Action onExportRecovery,
+        Action onKeepBothAndReload,
+        Action onKeepEditingInMemory)
+    {
+        var stack = new StackPanel { Margin = new Thickness(20), MaxWidth = 680 };
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "⚠ Vault Conflict Recovery",
+            FontSize = 16,
+            FontWeight = FontWeights.Bold,
+            Foreground = BrushOf(p.PrimaryInk),
+            Margin = new Thickness(0, 0, 0, 4)
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Automatic overwriting and timestamp merging are disabled so concurrent edits or cloud sync copies are never lost. All secret values stay masked below.",
+            FontSize = 11.5,
+            Foreground = BrushOf(p.SecondaryInk),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12)
+        });
+
+        if (!string.IsNullOrWhiteSpace(conflictReason))
+        {
+            stack.Children.Add(new Border
+            {
+                Background = BrushOf(p.HeaderBackground),
+                BorderBrush = BrushOf(p.Border),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 12),
+                Child = new TextBlock
+                {
+                    Text = conflictReason,
+                    FontSize = 11.5,
+                    Foreground = BrushOf(p.PrimaryInk),
+                    TextWrapping = TextWrapping.Wrap
+                }
+            });
+        }
+
+        // Masked side-by-side summary grid
+        var grid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var memStack = new StackPanel();
+        memStack.Children.Add(new TextBlock { Text = "IN-MEMORY SESSION (MASKED)", FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = BrushOf(p.Accent), Margin = new Thickness(0, 0, 0, 5) });
+        memStack.Children.Add(new TextBlock { Text = $"• {memoryActiveNotes} active note(s), {memoryTrashedNotes} trashed", FontSize = 11.5, Foreground = BrushOf(p.PrimaryInk) });
+        memStack.Children.Add(new TextBlock { Text = $"• {memorySecrets} secret field(s) (values masked)", FontSize = 11.5, Foreground = BrushOf(p.PrimaryInk) });
+        memStack.Children.Add(new TextBlock { Text = $"• {memoryQuickLaunch} Quick Launch endpoint(s)", FontSize = 11.5, Foreground = BrushOf(p.PrimaryInk) });
+        memStack.Children.Add(new TextBlock { Text = $"• Protection: {protectionLabel}", FontSize = 11, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 4, 0, 0) });
+
+        var memCard = new Border
+        {
+            Background = BrushOf(p.SecretRowBackground),
+            BorderBrush = BrushOf(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12),
+            Child = memStack
+        };
+        Grid.SetColumn(memCard, 0);
+        grid.Children.Add(memCard);
+
+        var diskStack = new StackPanel();
+        diskStack.Children.Add(new TextBlock { Text = "ON-DISK VAULT METADATA", FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = BrushOf(p.Accent), Margin = new Thickness(0, 0, 0, 5) });
+        diskStack.Children.Add(new TextBlock { Text = diskSummary.VaultPath, FontFamily = monoFont, FontSize = 10.5, Foreground = BrushOf(p.SecondaryInk), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) });
+        if (diskSummary.PrimaryExists)
+        {
+            var sizeStr = diskSummary.PrimarySizeBytes.HasValue ? $"{diskSummary.PrimarySizeBytes.Value:N0} bytes" : "Unknown size";
+            var modStr = diskSummary.PrimaryModifiedUtc.HasValue ? diskSummary.PrimaryModifiedUtc.Value.LocalDateTime.ToString("g") : "Unknown";
+            diskStack.Children.Add(new TextBlock { Text = $"• File size: {sizeStr}", FontSize = 11.5, Foreground = BrushOf(p.PrimaryInk) });
+            diskStack.Children.Add(new TextBlock { Text = $"• Last modified: {modStr}", FontSize = 11.5, Foreground = BrushOf(p.PrimaryInk) });
+            if (!string.IsNullOrWhiteSpace(diskSummary.PrimaryHeaderSummary))
+            {
+                diskStack.Children.Add(new TextBlock { Text = $"• Header: {diskSummary.PrimaryHeaderSummary}", FontSize = 11.5, Foreground = BrushOf(p.PrimaryInk) });
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(diskSummary.ReadError))
+        {
+            diskStack.Children.Add(new TextBlock { Text = $"• Status: {diskSummary.ReadError}", FontSize = 11, Foreground = System.Windows.Media.Brushes.Crimson, TextWrapping = TextWrapping.Wrap });
+        }
+        if (diskSummary.ConflictCopies.Count > 0)
+        {
+            diskStack.Children.Add(new TextBlock { Text = $"• Sibling conflict copies ({diskSummary.ConflictCopies.Count}):", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 4, 0, 2) });
+            foreach (var copy in diskSummary.ConflictCopies.Take(4))
+            {
+                diskStack.Children.Add(new TextBlock { Text = $"  - {Path.GetFileName(copy)}", FontFamily = monoFont, FontSize = 10.5, Foreground = BrushOf(p.SecondaryInk), TextTrimming = TextTrimming.CharacterEllipsis });
+            }
+        }
+
+        var diskCard = new Border
+        {
+            Background = BrushOf(p.SecretRowBackground),
+            BorderBrush = BrushOf(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12),
+            Child = diskStack
+        };
+        Grid.SetColumn(diskCard, 2);
+        grid.Children.Add(diskCard);
+        stack.Children.Add(grid);
+
+        var actionRow = new WrapPanel { Margin = new Thickness(0, 4, 0, 8) };
+        actionRow.Children.Add(MakeStyledButton(
+            "Export Encrypted Recovery Copy…",
+            p.Accent,
+            AccentForegroundFor(theme, p),
+            p.Accent,
+            onExportRecovery,
+            !isReadOnly,
+            isReadOnly ? "File exports are disabled in read-only mode" : "Export an encrypted .nookbackup snapshot of your in-memory edits"));
+
+        actionRow.Children.Add(MakeStyledButton(
+            "Keep Both & Reload Disk Vault",
+            p.AccentSoft,
+            p.Accent,
+            p.Accent,
+            onKeepBothAndReload,
+            !isReadOnly && diskSummary.PrimaryExists,
+            isReadOnly
+                ? "Disabled in read-only mode"
+                : "Writes your in-memory edits to a unique encrypted .conflict-local-*.nook copy first, then reloads the disk vault"));
+
+        actionRow.Children.Add(MakeStyledButton(
+            "Keep Editing in Memory",
+            p.IdleCard,
+            p.PrimaryInk,
+            p.Border,
+            onKeepEditingInMemory,
+            true,
+            "Return to your workspace with saving paused until the conflict is resolved"));
+        stack.Children.Add(actionRow);
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Note: \"Keep Both & Reload Disk Vault\" always writes an encrypted local conflict copy first via PreservePendingConflict. If writing that encrypted copy fails, your in-memory session is kept open and nothing is discarded.",
+            FontSize = 10.8,
+            Foreground = BrushOf(p.SecondaryInk),
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        return new Border
+        {
+            Background = BrushOf(p.WindowBackground),
+            Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = stack }
+        };
+    }
+
+    public static UIElement BuildBackupVerificationStatusCard(
+        BackupVerificationState state,
+        BackupVerificationResult? lastResult,
+        string? lastError,
+        PastelPalette p,
+        WpfFontFamily uiFont,
+        WpfFontFamily monoFont)
+    {
+        var (badgeBg, badgeFg) = state switch
+        {
+            BackupVerificationState.RestoreTested => (PastelColor.FromHex(0xDCF5E6), PastelColor.FromHex(0x165E37)),
+            BackupVerificationState.CreatedNotTested => (PastelColor.FromHex(0xFDEFD4), PastelColor.FromHex(0x8C4D0B)),
+            _ => (p.IdleCard, p.SecondaryInk)
+        };
+
+        var sp = new StackPanel();
+        var top = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+        top.Children.Add(new TextBlock
+        {
+            Text = "Backup Restore Status: ",
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = BrushOf(p.PrimaryInk),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        top.Children.Add(MakePill(state.DisplayLabel(), badgeBg, badgeFg, uiFont, monoFont));
+        sp.Children.Add(top);
+
+        if (lastResult is { } r)
+        {
+            sp.Children.Add(new TextBlock
+            {
+                Text = $"✓ Verified {r.ActiveNoteCount} active note(s), {r.TrashedNoteCount} trashed, {r.SecretCount} secret(s), {r.QuickLaunchCount} Quick Launch item(s) · {r.KdfName} · {r.VerifiedAt.LocalDateTime:g}",
+                FontSize = 11,
+                Foreground = BrushOf(p.Accent),
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+        else if (!string.IsNullOrWhiteSpace(lastError))
+        {
+            sp.Children.Add(new TextBlock
+            {
+                Text = $"⚠ Verification failed: {lastError}",
+                FontSize = 11,
+                Foreground = System.Windows.Media.Brushes.Crimson,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+        else
+        {
+            sp.Children.Add(new TextBlock
+            {
+                Text = "Use \"Verify Backup…\" to decrypt a .nookbackup file in memory and confirm your password and payload integrity without changing your live vault.",
+                FontSize = 11,
+                Foreground = BrushOf(p.SecondaryInk),
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
+        return new Border
+        {
+            Background = BrushOf(p.SecretRowBackground),
+            BorderBrush = BrushOf(p.Border, 0.75),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 0, 0, 8),
+            Child = sp
+        };
     }
 }

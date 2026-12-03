@@ -43,8 +43,9 @@ namespace Nook.Portable.App;
 /// </summary>
 internal sealed partial class PortableMainWindow : Window
 {
-    private enum OverlayMode { None, Settings, SmartImport, EndpointEditor, SecurityHealth }
+    private enum OverlayMode { None, Settings, SmartImport, EndpointEditor, SecurityHealth, ConflictRecovery, SafeEject }
     private enum SmartImportTab { Paste, DirectoryScan, VaultImport, EnvDiff }
+    private enum SettingsTab { General, Appearance, Security, BackupRecovery, Advanced }
 
     private readonly PortableWorkspace _workspace;
     private VaultStore _vaultStore;
@@ -81,15 +82,27 @@ internal sealed partial class PortableMainWindow : Window
 
     private Guid? _selectedNoteId;
     private string _searchQuery = string.Empty;
+    private VaultNavigation _navigation = VaultNavigation.All;
+    private NoteListSortOrder _sortOrder = NoteListSortOrder.UpdatedDescending;
+    private NoteListFilter _listFilter = NoteListFilter.All;
+    private WorkspaceColumnLayout _currentLayout = WorkspaceColumnLayout.ThreeColumn;
+    private bool _isRailDrawerOpen;
+    private bool _narrowShowsDetail;
+    private SettingsTab _settingsTab = SettingsTab.General;
     private bool _needsFirstRunSetup;
     private bool _isLocked;
+    private bool _isSaving;
+    private bool _hasUnsavedEdits;
     private bool _isPinned;
-    private bool _isViewingTrash;
     private bool _isPreviewMode;
     private bool _isRecordingHotKey;
     private bool _isPresentingDialog;
     private bool _hasLoadedVault;
     private bool _idleLockFailureNotified;
+    private BackupVerificationResult? _lastBackupVerification;
+    private string? _lastBackupVerificationError;
+    private SafeEjectProgressState? _safeEjectState;
+    private bool _safeEjectBusy;
     private OverlayMode _overlay = OverlayMode.None;
     private QuickLaunchItem? _editingEndpoint;
     private string _editingEndpointTitle = string.Empty;
@@ -101,6 +114,7 @@ internal sealed partial class PortableMainWindow : Window
     private string? _unlockError;
     private string? _smartBanner;
     private List<Guid>? _undoImportedIds;
+    private bool IsViewingTrash => _navigation.Kind == VaultNavigationKind.Trash;
 
     // Breach check, Vault Import & .env Diff state
     private List<BreachCheckFinding> _breachFindings = [];
@@ -147,10 +161,12 @@ internal sealed partial class PortableMainWindow : Window
     private readonly Border _outerFrame = new();
     private readonly Grid _rootGrid = new();
     private readonly Border _toolbarHost = new();
+    private readonly Border _statusBannerHost = new();
     private readonly Border _mainContentHost = new();
     private readonly Border _quickLaunchHost = new();
     private readonly Border _footerHost = new();
-    private Border? _sidebarHost;
+    private Border? _railHost;
+    private Border? _listHost;
     private Border? _editorHost;
     private WpfTextBox? _searchBox;
     private TextBlock? _quickPasteChipText;
@@ -213,10 +229,11 @@ internal sealed partial class PortableMainWindow : Window
         ConfigureVaultStartup();
 
         Title = "Nook Portable";
-        Width = 860;
-        Height = 535;
-        MinWidth = 700;
-        MinHeight = 430;
+        Width = 1024;
+        Height = 660;
+        MinWidth = 680;
+        MinHeight = 410;
+        _currentLayout = WorkspaceColumnLayoutHelper.ForWidth(Width);
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = WpfBrushes.Transparent;
@@ -259,6 +276,7 @@ internal sealed partial class PortableMainWindow : Window
         RebuildAll();
 
         Loaded += OnWindowLoaded;
+        SizeChanged += OnWindowSizeChanged;
         Deactivated += OnWindowDeactivated;
         PreviewKeyDown += OnPreviewKeyDown;
         SystemEvents.SessionSwitch += OnSessionSwitch;
@@ -330,11 +348,24 @@ internal sealed partial class PortableMainWindow : Window
         }
     }
 
-    private List<NoteItem> FilteredNotes => (_isViewingTrash ? TrashedNotes : ActiveNotes)
-        .Where(n => n.Matches(_searchQuery))
-        .OrderByDescending(n => _isViewingTrash ? false : n.IsPinned)
-        .ThenByDescending(n => _isViewingTrash ? (n.DeletedAt ?? DateTimeOffset.MinValue) : n.UpdatedAt)
+    private List<NoteItem> FilteredNotes => VaultNoteListQuery.FilterAndSort(
+        _notes,
+        _navigation,
+        _searchQuery,
+        _listFilter,
+        _sortOrder,
+        ReusedSecretIds);
+
+    private List<string> AllFolderNames => ActiveNotes
+        .Select(n => n.NormalizedFolder)
+        .Where(f => !string.IsNullOrWhiteSpace(f))
+        .Cast<string>()
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
         .ToList();
+
+    private VaultSavePhase CurrentSavePhase() =>
+        VaultSavePhase.Resolve(_isSaving, _hasUnsavedEdits, _vaultError);
 
     private NoteItem? SelectedNote => _selectedNoteId.HasValue
         ? _notes.FirstOrDefault(n => n.Id == _selectedNoteId.Value)
@@ -348,16 +379,19 @@ internal sealed partial class PortableMainWindow : Window
         _outerFrame.Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 6, Opacity = 0.20, Color = MediaColor.FromRgb(22, 38, 28) };
 
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         Grid.SetRow(_toolbarHost, 0);
-        Grid.SetRow(_mainContentHost, 1);
-        Grid.SetRow(_quickLaunchHost, 2);
-        Grid.SetRow(_footerHost, 3);
+        Grid.SetRow(_statusBannerHost, 1);
+        Grid.SetRow(_mainContentHost, 2);
+        Grid.SetRow(_quickLaunchHost, 3);
+        Grid.SetRow(_footerHost, 4);
 
         _rootGrid.Children.Add(_toolbarHost);
+        _rootGrid.Children.Add(_statusBannerHost);
         _rootGrid.Children.Add(_mainContentHost);
         _rootGrid.Children.Add(_quickLaunchHost);
         _rootGrid.Children.Add(_footerHost);
@@ -365,6 +399,24 @@ internal sealed partial class PortableMainWindow : Window
         _outerFrame.Child = _rootGrid;
         Content = _outerFrame;
         _toolbarHost.MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 1) { try { DragMove(); } catch { } } };
+    }
+
+    private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var nextLayout = WorkspaceColumnLayoutHelper.ForWidth(e.NewSize.Width);
+        if (nextLayout != _currentLayout)
+        {
+            _currentLayout = nextLayout;
+            if (nextLayout == WorkspaceColumnLayout.ThreeColumn)
+            {
+                _isRailDrawerOpen = false;
+                _narrowShowsDetail = false;
+            }
+            if (!_isLocked && !_needsFirstRunSetup && _overlay == OverlayMode.None)
+            {
+                RebuildMainContent();
+            }
+        }
     }
 
     private bool _wndProcHooked;
@@ -465,7 +517,7 @@ internal sealed partial class PortableMainWindow : Window
                 menu.Items.Add("Lock Portable Vault (Ctrl+L)", null, (_, _) => Dispatcher.Invoke(LockNow));
             }
             menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add(_driveContext.IsRemovable ? $"⏏ Safe Eject USB ({_driveContext.DriveLetter}:) & Exit" : "⏏ Safe Eject & Exit (Flush + Wipe Clipboard)", null, (_, _) => Dispatcher.Invoke(() => SafeEjectAndExit(scheduleOsEject: true)));
+            menu.Items.Add(_driveContext.IsRemovable ? $"⏏ Safe Eject USB ({_driveContext.DriveLetter}:) & Exit" : "⏏ Safe Eject & Exit (Flush + Wipe Clipboard)", null, (_, _) => Dispatcher.Invoke(() => { ShowSummonedPanel(); BeginStagedSafeEject(); }));
         };
         _trayIcon.ContextMenuStrip = menu;
     }
@@ -512,7 +564,7 @@ internal sealed partial class PortableMainWindow : Window
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
-        if (IsVisible && _settings.HideOnOutsideClick && !_isPinned && !_isRecordingHotKey && !_isPresentingDialog && _overlay != OverlayMode.EndpointEditor)
+        if (IsVisible && _settings.HideOnOutsideClick && !_isPinned && !_isRecordingHotKey && !_isPresentingDialog && _overlay is not OverlayMode.EndpointEditor and not OverlayMode.SafeEject)
         {
             HidePanel(false);
         }
@@ -576,33 +628,207 @@ internal sealed partial class PortableMainWindow : Window
 
     private bool SafeEjectAndExit(bool scheduleOsEject = true)
     {
+        if (scheduleOsEject)
+        {
+            BeginStagedSafeEject();
+            return true;
+        }
+
+        // Synchronous path for Win32 WM_DEVICECHANGE (DBT_DEVICEQUERYREMOVE): must return BROADCAST_QUERY_DENY if flush fails.
         if (!FlushSave())
         {
             ExplainAbortedTransition("Eject or quit");
             return false;
         }
+        LockAndWipeForEject();
+        CloseHandlesForEject();
+        FinishExitApplication();
+        return true;
+    }
+
+    private void BeginStagedSafeEject()
+    {
+        if (_safeEjectBusy) return;
+        _safeEjectState = new SafeEjectProgressState();
+        _overlay = OverlayMode.SafeEject;
+        RebuildAll();
+        _ = RunStagedSafeEjectAsync();
+    }
+
+    private async Task RunStagedSafeEjectAsync()
+    {
+        if (_safeEjectBusy) return;
+        _safeEjectBusy = true;
+        var state = _safeEjectState ?? new SafeEjectProgressState();
+        _safeEjectState = state;
+        try
+        {
+            // Stage 1: Flush vault
+            state.FlushVault = new SafeEjectStageItem(1, "1. Flush vault", SafeEjectStageStatus.InProgress, "Flushing encrypted vault state to disk…");
+            RebuildMainContent();
+            await Task.Yield();
+
+            if (!_isLocked && !_needsFirstRunSetup && _hasLoadedVault)
+            {
+                if (_isReadOnly)
+                {
+                    state.FlushVault = new SafeEjectStageItem(1, "1. Flush vault", SafeEjectStageStatus.Skipped, "Read-only session — no vault writes performed.");
+                }
+                else if (!FlushSave())
+                {
+                    var err = _vaultError ?? "Unsaved changes could not be flushed.";
+                    state.FlushVault = new SafeEjectStageItem(1, "1. Flush vault", SafeEjectStageStatus.Failed, err);
+                    state.SummaryMessage = "Safe Eject stopped before locking so your unsaved edits and keys stay preserved in memory. Fix the save error or export an encrypted recovery copy first.";
+                    RebuildAll();
+                    return;
+                }
+                else
+                {
+                    state.FlushVault = new SafeEjectStageItem(1, "1. Flush vault", SafeEjectStageStatus.Succeeded, "Encrypted vault flushed cleanly to disk.");
+                }
+            }
+            else
+            {
+                state.FlushVault = new SafeEjectStageItem(1, "1. Flush vault", SafeEjectStageStatus.Skipped, "Vault is already locked.");
+            }
+            RebuildMainContent();
+
+            // Stage 2: Lock & wipe keys
+            state.LockAndWipeKeys = new SafeEjectStageItem(2, "2. Lock & wipe keys", SafeEjectStageStatus.InProgress, "Zeroing session keys, notes, and clipboard…");
+            RebuildMainContent();
+            await Task.Yield();
+
+            LockAndWipeForEject();
+            state.LockAndWipeKeys = new SafeEjectStageItem(2, "2. Lock & wipe keys", SafeEjectStageStatus.Succeeded, "Session keys zeroed, decrypted notes cleared, clipboard wiped.");
+            RebuildAll();
+
+            // Stage 3: Close handles
+            state.CloseHandles = new SafeEjectStageItem(3, "3. Close handles", SafeEjectStageStatus.InProgress, "Stopping watchers, IPC server, timers, and releasing working directory…");
+            RebuildMainContent();
+            await Task.Yield();
+
+            CloseHandlesForEject();
+            state.CloseHandles = new SafeEjectStageItem(3, "3. Close handles", SafeEjectStageStatus.Succeeded, "IPC bridge, file watcher, hotkey, and working directory handles released.");
+            RebuildMainContent();
+
+            // Stage 4: OS USB Eject
+            await RunOsUsbEjectStageAsync(state);
+        }
+        finally
+        {
+            _safeEjectBusy = false;
+            if (_overlay == OverlayMode.SafeEject) RebuildMainContent();
+        }
+    }
+
+    private async Task RetryOsEjectAsync()
+    {
+        if (_safeEjectBusy || _safeEjectState is null || !_safeEjectState.VaultIsLocked) return;
+        _safeEjectBusy = true;
+        try
+        {
+            await RunOsUsbEjectStageAsync(_safeEjectState);
+        }
+        finally
+        {
+            _safeEjectBusy = false;
+            if (_overlay == OverlayMode.SafeEject) RebuildMainContent();
+        }
+    }
+
+    private async Task RunOsUsbEjectStageAsync(SafeEjectProgressState state)
+    {
+        if (!_driveContext.IsRemovable || _driveContext.DriveLetter is null)
+        {
+            state.OsUsbEject = new SafeEjectStageItem(4, "4. OS USB Eject", SafeEjectStageStatus.Skipped, "Not running from removable USB media — safe to exit.");
+            state.SummaryMessage = "Vault locked and handles closed. Exiting Nook Portable…";
+            RebuildMainContent();
+            await Task.Delay(180);
+            FinishExitApplication();
+            return;
+        }
+
+        state.OsUsbEject = new SafeEjectStageItem(4, "4. OS USB Eject", SafeEjectStageStatus.InProgress, $"Requesting Windows lock, dismount, and eject for drive {_driveContext.DriveLetter}:…");
+        state.SummaryMessage = null;
+        RebuildMainContent();
+
+        var driveLetter = _driveContext.DriveLetter;
+        var ejectResult = await Task.Run(() => UsbDriveHelper.TryEjectVolumeSynchronously(driveLetter));
+
+        if (ejectResult.Kind == UsbEjectOutcomeKind.Ejected)
+        {
+            state.OsUsbEject = new SafeEjectStageItem(4, "4. OS USB Eject", SafeEjectStageStatus.Succeeded, ejectResult.Message);
+            state.SummaryMessage = "USB drive safely ejected. Exiting Nook Portable…";
+            RebuildMainContent();
+            await Task.Delay(220);
+            FinishExitApplication();
+            return;
+        }
+
+        // Honest fail-closed reporting: keep vault LOCKED, explain blocked handles, and offer explicit Retry / Exit Without OS Eject.
+        state.OsUsbEject = new SafeEjectStageItem(4, "4. OS USB Eject", SafeEjectStageStatus.Blocked, ejectResult.Message);
+        state.SummaryMessage = "Your vault remains cryptographically locked and keys have been wiped, but Windows could not eject the USB drive while handles remain open. Close any apps/Explorer windows using this drive and retry, or exit Nook Portable first and use Windows Safely Remove Hardware.";
+        RebuildMainContent();
+    }
+
+    private void LockAndWipeForEject()
+    {
         _idleLockTimer.Stop();
         _totpTickTimer.Stop();
         StopBackgroundServices();
-        try { System.Windows.Clipboard.Clear(); } catch { }
-        if (_hwnd != IntPtr.Zero) Win32Interop.UnregisterHotKey(_hwnd, Win32Interop.HotkeyId);
-        SystemEvents.SessionSwitch -= OnSessionSwitch;
-        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _probeCts?.Cancel();
-        if (_trayIcon is not null) { _trayIcon.Visible = false; _trayIcon.Dispose(); }
+        try { System.Windows.Clipboard.Clear(); } catch { }
         _sessionKey?.Wipe();
         _sessionKey = null;
         if (_selectedKeyfileBytes is not null) CryptographicOperations.ZeroMemory(_selectedKeyfileBytes);
         _selectedKeyfileBytes = null;
+        _selectedKeyfilePath = null;
         _notes.Clear();
-        // Reset working directory away from USB drive so Windows can immediately eject removable media
+        _quickLaunchItems.Clear();
+        _revealedSecretIds.Clear();
+        _liveTotpBindings.Clear();
+        _endpointStatuses.Clear();
+        InvalidateVaultCaches();
+        _selectedNoteId = null;
+        _searchQuery = string.Empty;
+        _hasLoadedVault = false;
+        _hasUnsavedEdits = false;
+        _isSaving = false;
+        _isLocked = true;
+        _persistedDocumentDigest = null;
+    }
+
+    private void CloseHandlesForEject()
+    {
+        if (_hwnd != IntPtr.Zero) Win32Interop.UnregisterHotKey(_hwnd, Win32Interop.HotkeyId);
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        // Reset working directory away from USB drive so Windows can release directory handles
         try { Environment.CurrentDirectory = Environment.GetFolderPath(Environment.SpecialFolder.System); } catch { }
-        if (scheduleOsEject && _driveContext.IsRemovable)
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+    }
+
+    private void ExitWithoutOsEject()
+    {
+        if (!_isLocked) LockAndWipeForEject();
+        CloseHandlesForEject();
+        FinishExitApplication();
+    }
+
+    private void FinishExitApplication()
+    {
+        if (_trayIcon is not null)
         {
-            _ = UsbDriveHelper.TryScheduleWindowsUsbEject(_driveContext.DriveLetter);
+            try
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+            }
+            catch { }
+            _trayIcon = null;
         }
         System.Windows.Application.Current.Shutdown();
-        return true;
     }
 
     private void EmergencyPurgeOnUsbPull()
@@ -761,7 +987,7 @@ internal sealed partial class PortableMainWindow : Window
                 var activeFull = Path.GetFullPath(_vaultStore.VaultPath);
                 if (!string.Equals(requestedFull, activeFull, StringComparison.OrdinalIgnoreCase))
                 {
-                    return PortableIpcResponse.Failure("Requested --vault differs from active unlocked Pallet.");
+                    return PortableIpcResponse.Failure("Requested --vault differs from the active unlocked vault.");
                 }
             }
 
@@ -975,6 +1201,7 @@ internal sealed partial class PortableMainWindow : Window
                     catch (Exception ex)
                     {
                         _vaultError = $"Sync conflict: {ex.Message} Keep this session open and preserve all vault versions; resolve manually.";
+                        RebuildStatusBanners();
                         RebuildFooter();
                     }
                 });
@@ -1043,6 +1270,8 @@ internal sealed partial class PortableMainWindow : Window
         _selectedKeyfileBytes = null;
         _selectedKeyfilePath = null;
         _hasLoadedVault = false;
+        _hasUnsavedEdits = false;
+        _isSaving = false;
         _isLocked = true;
         _overlay = OverlayMode.None;
         _persistedDocumentDigest = null;
@@ -1194,8 +1423,10 @@ internal sealed partial class PortableMainWindow : Window
     private void ScheduleSave()
     {
         if (!_hasLoadedVault || _isReadOnly) return;
+        _hasUnsavedEdits = true;
         _saveDebounceTimer.Stop();
         _saveDebounceTimer.Start();
+        RebuildFooter();
     }
 
     private void CaptureNoteBaselines()
@@ -1238,9 +1469,14 @@ internal sealed partial class PortableMainWindow : Window
     {
         _saveDebounceTimer.Stop();
         if (!_hasLoadedVault) return true;
+        _isSaving = true;
         try
         {
-            if (_persistedDocumentDigest is not null && _persistedDocumentDigest == CurrentDocumentDigest()) return true;
+            if (_persistedDocumentDigest is not null && _persistedDocumentDigest == CurrentDocumentDigest())
+            {
+                _hasUnsavedEdits = false;
+                return true;
+            }
             if (_sessionKey is null || _isReadOnly)
                 throw new InvalidOperationException("Unsaved changes cannot be saved in this session.");
             CommitPendingNoteRevisions();
@@ -1253,16 +1489,124 @@ internal sealed partial class PortableMainWindow : Window
                 _smartBanner = $"🔄 Sync merged remote changes (+{report.AddedNotes} new, ~{report.UpdatedNotes} updated)";
             }
             RecordPersistedDocument();
+            _hasUnsavedEdits = false;
             _vaultError = null;
             _idleLockFailureNotified = false;
+            RebuildStatusBanners();
+            RebuildFooter();
             return true;
         }
         catch (Exception ex)
         {
             _vaultError = $"Save failed: {ex.Message} Keep this session open and preserve all vault versions.";
+            RebuildStatusBanners();
             RebuildFooter();
             return false;
         }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private void ExportEncryptedRecoveryCopy()
+    {
+        if (_isReadOnly)
+        {
+            _vaultError = "File export is disabled in read-only mode.";
+            RebuildStatusBanners();
+            RebuildFooter();
+            return;
+        }
+        if (_isLocked || _needsFirstRunSetup || !_hasLoadedVault) return;
+        _isPresentingDialog = true;
+        var password = WindowsPromptHelper.PromptPassword(
+            this,
+            "Export Encrypted Recovery Copy",
+            "Enter a password (min 6 chars) to encrypt a standalone .nookbackup recovery copy of your in-memory vault without touching the primary vault file:");
+        _isPresentingDialog = false;
+        if (string.IsNullOrWhiteSpace(password)) return;
+
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Save Encrypted Recovery Copy",
+            FileName = $"nook-portable-recovery-{DateTime.Now:yyyy-MM-dd-HHmmss}.nookbackup",
+            Filter = "Nook Encrypted Backup (*.nookbackup)|*.nookbackup"
+        };
+        _isPresentingDialog = true;
+        var ok = dlg.ShowDialog(this) == true;
+        _isPresentingDialog = false;
+        if (!ok) return;
+
+        try
+        {
+            var bytes = _vaultStore.ExportEncryptedBackup(
+                CurrentDocument(),
+                password,
+                kdf: VaultKdfAlgorithm.Argon2id,
+                keyfileBytes: _selectedKeyfileBytes ?? ReadOnlySpan<byte>.Empty);
+            File.WriteAllBytes(dlg.FileName, bytes);
+            _smartBanner = $"Exported encrypted recovery copy: {Path.GetFileName(dlg.FileName)}";
+            RebuildFooter();
+        }
+        catch (Exception ex)
+        {
+            _vaultError = $"Recovery copy export failed: {ex.Message}";
+            RebuildStatusBanners();
+            RebuildFooter();
+        }
+    }
+
+    private void KeepBothAndReloadDiskVault()
+    {
+        if (_isReadOnly)
+        {
+            _vaultError = "Cannot preserve conflict copy or write to disk in read-only mode.";
+            RebuildStatusBanners();
+            RebuildFooter();
+            return;
+        }
+        if (_isLocked || _needsFirstRunSetup || !_hasLoadedVault) return;
+
+        string preservedPath;
+        try
+        {
+            // Fail-closed: preserve encrypted local conflict copy BEFORE locking/reloading disk vault.
+            preservedPath = _vaultStore.PreservePendingConflict(CurrentDocument(), _sessionKey);
+        }
+        catch (Exception ex)
+        {
+            _vaultError = $"Could not preserve encrypted local conflict copy ({ex.Message}). Your in-memory edits were kept open.";
+            RebuildStatusBanners();
+            RebuildFooter();
+            return;
+        }
+
+        var preservedName = Path.GetFileName(preservedPath);
+        // Safely wipe & lock so re-entering Master Password authenticates the exact on-disk revision cleanly.
+        StopBackgroundServices();
+        _probeCts?.Cancel();
+        _endpointStatuses.Clear();
+        _revealedSecretIds.Clear();
+        _notes.Clear();
+        _quickLaunchItems.Clear();
+        _liveTotpBindings.Clear();
+        InvalidateVaultCaches();
+        _selectedNoteId = null;
+        _searchQuery = string.Empty;
+        _sessionKey?.Wipe();
+        _sessionKey = null;
+        _hasLoadedVault = false;
+        _hasUnsavedEdits = false;
+        _isSaving = false;
+        _isLocked = true;
+        _overlay = OverlayMode.None;
+        _vaultError = null;
+        _persistedDocumentDigest = null;
+        _vaultStore = CreatePortableStoreForProfile(_settings.EnsureActiveProfile());
+        _syncGuard = new VaultSyncGuard();
+        _unlockError = $"Preserved local edits to '{preservedName}'. Unlock to open the vault on disk.";
+        RebuildAll();
     }
 
     private async Task RefreshEndpointHealthAsync()
@@ -1311,6 +1655,12 @@ internal sealed partial class PortableMainWindow : Window
 
         if (e.Key == Key.Escape)
         {
+            if (_overlay == OverlayMode.SafeEject)
+            {
+                if (!_isLocked && !_safeEjectBusy) { _overlay = OverlayMode.None; RebuildAll(); }
+                e.Handled = true;
+                return;
+            }
             if (_overlay != OverlayMode.None) { _overlay = OverlayMode.None; RebuildAll(); }
             else if (!string.IsNullOrEmpty(_searchQuery)) { _searchQuery = string.Empty; RebuildAll(); }
             else HidePanel(true);
@@ -1346,12 +1696,29 @@ internal sealed partial class PortableMainWindow : Window
     private void CreateNewNote(string? folder = null)
     {
         if (_isLocked || _needsFirstRunSetup || _isReadOnly) return;
-        var n = new NoteItem { Title = "New Note", Folder = folder, Mode = NoteMode.Basic, Category = NoteCategory.Note };
+        var targetFolder = folder ?? (_navigation.Kind == VaultNavigationKind.Folder ? _navigation.FolderName : null);
+        var n = new NoteItem
+        {
+            Title = "New Note",
+            Folder = targetFolder,
+            Mode = NoteMode.Basic,
+            Category = NoteCategory.Note,
+            IsPinned = folder is null && _navigation.Kind == VaultNavigationKind.Favorites
+        };
         _notes.Insert(0, n);
-        if (n.NormalizedFolder is { } f) _collapsedFolders.Remove(f);
-        _isViewingTrash = false;
+        if (n.NormalizedFolder is { } f)
+        {
+            _collapsedFolders.Remove(f);
+            if (folder is not null) _navigation = VaultNavigation.ForFolder(f);
+        }
+        else if (_navigation.Kind == VaultNavigationKind.Trash)
+        {
+            _navigation = VaultNavigation.All;
+        }
+        _listFilter = NoteListFilter.All;
         _searchQuery = string.Empty;
         _selectedNoteId = n.Id;
+        _narrowShowsDetail = true;
         _overlay = OverlayMode.None;
         ScheduleSave();
         RebuildAll();
@@ -1372,6 +1739,35 @@ internal sealed partial class PortableMainWindow : Window
         CreateNewNote(trimmed);
         _smartBanner = $"Created folder '{trimmed}'";
         RebuildFooter();
+    }
+
+    private void RenameFolder(string oldName)
+    {
+        if (_isLocked || _needsFirstRunSetup || _isReadOnly) return;
+        _isPresentingDialog = true;
+        var rawName = WindowsPromptHelper.PromptText(
+            this,
+            "Rename Folder",
+            $"Enter a new name for folder '{oldName}':",
+            oldName);
+        _isPresentingDialog = false;
+        var trimmed = rawName?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed) || string.Equals(trimmed, oldName, StringComparison.Ordinal)) return;
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var n in _notes.Where(n => !n.IsTrashed && string.Equals(n.NormalizedFolder, oldName, StringComparison.OrdinalIgnoreCase)))
+        {
+            n.Folder = trimmed;
+            n.UpdatedAt = now;
+        }
+        if (_navigation.Kind == VaultNavigationKind.Folder &&
+            string.Equals(_navigation.FolderName, oldName, StringComparison.OrdinalIgnoreCase))
+        {
+            _navigation = VaultNavigation.ForFolder(trimmed);
+        }
+        FlushSave();
+        _smartBanner = $"Renamed folder '{oldName}' → '{trimmed}'";
+        RebuildAll();
     }
 
     private void CopySecretEntry(SecretEntry entry)

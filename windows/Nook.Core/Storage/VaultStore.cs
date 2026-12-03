@@ -33,6 +33,24 @@ public sealed record ResolvedVaultEnvironment(
     int NoteCount,
     Dictionary<string, string> Variables);
 
+public sealed record BackupVerificationResult(
+    int NoteCount,
+    int ActiveNoteCount,
+    int TrashedNoteCount,
+    int SecretCount,
+    int QuickLaunchCount,
+    string KdfName,
+    DateTimeOffset VerifiedAt);
+
+public sealed record VaultDiskConflictSummary(
+    string VaultPath,
+    bool PrimaryExists,
+    long? PrimarySizeBytes,
+    DateTimeOffset? PrimaryModifiedUtc,
+    string? PrimaryHeaderSummary,
+    string? ReadError,
+    IReadOnlyList<string> ConflictCopies);
+
 public sealed class VaultSessionKey : IDisposable
 {
     private readonly object _gate = new();
@@ -464,6 +482,135 @@ public sealed class VaultStore
         }
     }
 
+    /// <summary>
+    /// Performs a real non-destructive restore test strictly in memory without touching any disk file
+    /// or mutating this VaultStore's authenticated revision. Safe to call even in read-only mode.
+    /// </summary>
+    public BackupVerificationResult VerifyEncryptedBackup(
+        ReadOnlySpan<byte> data,
+        string passphrase,
+        ReadOnlySpan<byte> keyfileBytes = default)
+    {
+        var header = _crypto.InspectHeader(data);
+        if (header.Protection != VaultProtectionMode.Passphrase || header.Salt is null)
+        {
+            throw new VaultStoreException(VaultStoreErrorKind.InvalidPassphraseHeader, "Backup header is missing key derivation parameters.");
+        }
+        var key = _crypto.DeriveKeyForHeader(header, passphrase, keyfileBytes);
+        try
+        {
+            var document = _crypto.Decrypt(data, key);
+            var activeCount = 0;
+            var trashedCount = 0;
+            var secretCount = 0;
+            foreach (var note in document.Notes)
+            {
+                if (note.IsTrashed)
+                {
+                    trashedCount++;
+                }
+                else
+                {
+                    activeCount++;
+                    secretCount += note.Secrets.Count;
+                }
+            }
+            var kdfName = header.EffectiveKdf == VaultKdfAlgorithm.Argon2id ? "NOOKv3 Argon2id" : "NOOKv2 PBKDF2";
+            return new BackupVerificationResult(
+                NoteCount: document.Notes.Count,
+                ActiveNoteCount: activeCount,
+                TrashedNoteCount: trashedCount,
+                SecretCount: secretCount,
+                QuickLaunchCount: document.QuickLaunchItems.Count,
+                KdfName: kdfName,
+                VerifiedAt: DateTimeOffset.UtcNow);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    /// <summary>
+    /// Collects non-secret metadata about the primary vault file and any sibling conflict copies for recovery UI.
+    /// Never decrypts secret values or modifies any file on disk.
+    /// </summary>
+    public VaultDiskConflictSummary InspectDiskConflictSummary()
+    {
+        var exists = File.Exists(VaultPath);
+        long? sizeBytes = null;
+        DateTimeOffset? modifiedUtc = null;
+        string? headerSummary = null;
+        string? readError = null;
+
+        if (exists)
+        {
+            try
+            {
+                var info = new FileInfo(VaultPath);
+                sizeBytes = info.Length;
+                modifiedUtc = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero);
+            }
+            catch (Exception ex)
+            {
+                readError = ex.Message;
+            }
+
+            try
+            {
+                var bytes = File.ReadAllBytes(VaultPath);
+                var header = _crypto.InspectHeader(bytes);
+                var modeLabel = header.Protection == VaultProtectionMode.Passphrase
+                    ? (header.EffectiveKdf == VaultKdfAlgorithm.Argon2id ? "Master Password (NOOKv3 Argon2id)" : "Master Password (NOOKv2 PBKDF2)")
+                    : $"Device DPAPI (NOOKv{header.Version})";
+                headerSummary = header.IsKeyfileRequired ? $"{modeLabel} + Keyfile" : modeLabel;
+            }
+            catch (Exception ex)
+            {
+                readError = ex.Message;
+            }
+        }
+        else
+        {
+            readError = "Primary vault file is missing or currently inaccessible.";
+        }
+
+        var copies = new List<string>();
+        try
+        {
+            var dir = Path.GetDirectoryName(VaultPath);
+            if (string.IsNullOrEmpty(dir)) dir = ".";
+            if (Directory.Exists(dir))
+            {
+                var primaryName = Path.GetFileName(VaultPath);
+                var stem = Path.GetFileNameWithoutExtension(VaultPath);
+                copies.AddRange(Directory.EnumerateFiles(dir, "*.nook", SearchOption.TopDirectoryOnly)
+                    .Where(path =>
+                    {
+                        var name = Path.GetFileName(path);
+                        return !string.Equals(name, primaryName, StringComparison.OrdinalIgnoreCase) &&
+                               (name.Contains("conflict", StringComparison.OrdinalIgnoreCase) ||
+                                name.StartsWith($"{stem}-", StringComparison.OrdinalIgnoreCase) ||
+                                name.StartsWith($"{stem} (", StringComparison.OrdinalIgnoreCase));
+                    })
+                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+            }
+        }
+        catch
+        {
+            // Keep metadata inspection best-effort without hiding primary status.
+        }
+
+        return new VaultDiskConflictSummary(
+            VaultPath: VaultPath,
+            PrimaryExists: exists,
+            PrimarySizeBytes: sizeBytes,
+            PrimaryModifiedUtc: modifiedUtc,
+            PrimaryHeaderSummary: headerSummary,
+            ReadError: readError,
+            ConflictCopies: copies);
+    }
+
     public static VaultDocument CreateTravelDocument(
         VaultDocument source,
         IEnumerable<string> selectedFolders,
@@ -765,7 +912,7 @@ public sealed class VaultStore
         fs.Flush(flushToDisk: true);
     }
 
-    internal string PreservePendingConflict(VaultDocument document, VaultSessionKey? session)
+    public string PreservePendingConflict(VaultDocument document, VaultSessionKey? session)
     {
         RequireWritable();
         lock (_ioGate)

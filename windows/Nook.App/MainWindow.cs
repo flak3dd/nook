@@ -37,8 +37,9 @@ namespace Nook.App;
 
 internal sealed partial class MainWindow : Window
 {
-    private enum OverlayMode { None, Settings, SmartImport, EndpointEditor, SecretLifecycle, SecurityHealth }
+    private enum OverlayMode { None, Settings, SmartImport, EndpointEditor, SecretLifecycle, SecurityHealth, ConflictRecovery }
     private enum SmartImportTab { Paste, DirectoryScan, VaultImport, EnvDiff }
+    private enum SettingsTab { General, Appearance, Security, BackupRecovery, Advanced }
 
     private VaultStore _vaultStore = new();
     private readonly SettingsStore _settingsStore = new();
@@ -66,15 +67,26 @@ internal sealed partial class MainWindow : Window
 
     private Guid? _selectedNoteId;
     private string _searchQuery = string.Empty;
+    private VaultNavigation _navigation = VaultNavigation.All;
+    private NoteListSortOrder _sortOrder = NoteListSortOrder.UpdatedDescending;
+    private NoteListFilter _listFilter = NoteListFilter.All;
+    private WorkspaceColumnLayout _currentLayout = WorkspaceColumnLayout.ThreeColumn;
+    private bool _isRailDrawerOpen;
+    private bool _narrowShowsDetail;
+    private SettingsTab _settingsTab = SettingsTab.General;
     private bool _isLocked;
     // A failed save prevents a real lock. The document and session key remain in memory.
     private bool _lockBlockedBySaveFailure;
     private bool _lockDeferredByDialog;
     private bool MustConcealVault => _lockBlockedBySaveFailure || _lockDeferredByDialog;
     private string? _lockSaveError;
+    private bool _isSaving;
+    private bool _hasUnsavedEdits;
+    private bool _isBiometricVerifying;
+    private BackupVerificationResult? _lastBackupVerification;
+    private string? _lastBackupVerificationError;
     private bool _isQuitting;
     private bool _isPinned;
-    private bool _isViewingTrash;
     private bool _isPreviewMode;
     private bool _isRecordingHotKey;
     private bool _isPresentingDialog;
@@ -87,6 +99,7 @@ internal sealed partial class MainWindow : Window
     private string? _syncWarning;
     private bool _syncCheckInProgress;
     private string? _smartBanner;
+    private bool IsViewingTrash => _navigation.Kind == VaultNavigationKind.Trash;
 
     // Breach check & .env diff state
     private List<BreachCheckFinding> _breachFindings = [];
@@ -147,10 +160,12 @@ internal sealed partial class MainWindow : Window
     private readonly Border _outerFrame = new();
     private readonly Grid _rootGrid = new();
     private readonly Border _toolbarHost = new();
+    private readonly Border _recoveryBannerHost = new();
     private readonly Border _mainContentHost = new();
     private readonly Border _quickLaunchHost = new();
     private readonly Border _footerHost = new();
-    private Border? _sidebarHost;
+    private Border? _railHost;
+    private Border? _listHost;
     private Border? _editorHost;
     private WpfTextBox? _searchBox;
     private TextBlock? _quickPasteChipText;
@@ -181,13 +196,15 @@ internal sealed partial class MainWindow : Window
         var activeProfile = _settings.EnsureActiveProfile();
         _vaultStore = CreateVaultStoreForProfile(activeProfile);
         _protectionMode = SafeDetectProtectionMode();
-        _isLocked = _protectionMode == VaultProtectionMode.Passphrase;
+        _isLocked = _protectionMode == VaultProtectionMode.Passphrase ||
+            (_protectionMode == VaultProtectionMode.Keychain && _settings.RequireBiometricUnlock && WindowsHelloService.CheckAvailability().IsAvailable);
 
         Title = "Nook";
-        Width = 860;
-        Height = 535;
-        MinWidth = 700;
-        MinHeight = 430;
+        Width = 1024;
+        Height = 660;
+        MinWidth = 680;
+        MinHeight = 410;
+        _currentLayout = WorkspaceColumnLayoutHelper.ForWidth(Width);
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = WpfBrushes.Transparent;
@@ -245,6 +262,7 @@ internal sealed partial class MainWindow : Window
         RebuildAll();
 
         Loaded += OnWindowLoaded;
+        SizeChanged += OnWindowSizeChanged;
         Deactivated += OnWindowDeactivated;
         PreviewKeyDown += OnPreviewKeyDown;
         Closing += (_, e) =>
@@ -339,11 +357,24 @@ internal sealed partial class MainWindow : Window
         }
     }
 
-    private List<NoteItem> FilteredNotes => (_isViewingTrash ? TrashedNotes : ActiveNotes)
-        .Where(n => n.Matches(_searchQuery))
-        .OrderByDescending(n => _isViewingTrash ? false : n.IsPinned)
-        .ThenByDescending(n => _isViewingTrash ? (n.DeletedAt ?? DateTimeOffset.MinValue) : n.UpdatedAt)
+    private List<NoteItem> FilteredNotes => VaultNoteListQuery.FilterAndSort(
+        _notes,
+        _navigation,
+        _searchQuery,
+        _listFilter,
+        _sortOrder,
+        ReusedSecretIds);
+
+    private List<string> AllFolderNames => ActiveNotes
+        .Select(n => n.NormalizedFolder)
+        .Where(f => !string.IsNullOrWhiteSpace(f))
+        .Cast<string>()
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
         .ToList();
+
+    private VaultSavePhase CurrentSavePhase() =>
+        VaultSavePhase.Resolve(_isSaving, _hasUnsavedEdits, _vaultError ?? _syncWarning);
 
     private NoteItem? SelectedNote => _selectedNoteId.HasValue
         ? _notes.FirstOrDefault(n => n.Id == _selectedNoteId.Value)
@@ -365,16 +396,19 @@ internal sealed partial class MainWindow : Window
         };
 
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         Grid.SetRow(_toolbarHost, 0);
-        Grid.SetRow(_mainContentHost, 1);
-        Grid.SetRow(_quickLaunchHost, 2);
-        Grid.SetRow(_footerHost, 3);
+        Grid.SetRow(_recoveryBannerHost, 1);
+        Grid.SetRow(_mainContentHost, 2);
+        Grid.SetRow(_quickLaunchHost, 3);
+        Grid.SetRow(_footerHost, 4);
 
         _rootGrid.Children.Add(_toolbarHost);
+        _rootGrid.Children.Add(_recoveryBannerHost);
         _rootGrid.Children.Add(_mainContentHost);
         _rootGrid.Children.Add(_quickLaunchHost);
         _rootGrid.Children.Add(_footerHost);
@@ -386,6 +420,24 @@ internal sealed partial class MainWindow : Window
         {
             if (e.ClickCount == 1) { try { DragMove(); } catch { } }
         };
+    }
+
+    private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var nextLayout = WorkspaceColumnLayoutHelper.ForWidth(e.NewSize.Width);
+        if (nextLayout != _currentLayout)
+        {
+            _currentLayout = nextLayout;
+            if (nextLayout == WorkspaceColumnLayout.ThreeColumn)
+            {
+                _isRailDrawerOpen = false;
+                _narrowShowsDetail = false;
+            }
+            if (!_isLocked && !MustConcealVault && _overlay == OverlayMode.None)
+            {
+                RebuildMainContent();
+            }
+        }
     }
 
     private void OnWindowLoaded(object sender, RoutedEventArgs e)
@@ -693,6 +745,7 @@ internal sealed partial class MainWindow : Window
             if (_syncWarning != warning)
             {
                 _syncWarning = warning;
+                RebuildRecoveryBanner();
                 RebuildFooter();
             }
         }
@@ -701,6 +754,7 @@ internal sealed partial class MainWindow : Window
             if (!_isQuitting && !_isLocked && _hasLoadedVault && ReferenceEquals(store, _vaultStore))
             {
                 _syncWarning = $"Could not check vault synchronization: {ex.Message} Keep Nook open and preserve all vault files.";
+                RebuildRecoveryBanner();
                 RebuildFooter();
             }
         }
@@ -840,12 +894,53 @@ internal sealed partial class MainWindow : Window
         _selectedKeyfilePath = null;
         _hasLoadedVault = false;
         _isLocked = true;
+        _hasUnsavedEdits = false;
+        _isSaving = false;
         _syncWarning = null;
         _overlay = OverlayMode.None;
         RebuildAll();
     }
 
-    private void UnlockLockedVault(string? passwordInput)
+    private async Task UnlockWithWindowsHelloAsync()
+    {
+        if (_isBiometricVerifying || !_isLocked || _protectionMode != VaultProtectionMode.Keychain) return;
+        var status = WindowsHelloService.CheckAvailability();
+        if (!status.IsAvailable)
+        {
+            _unlockError = status.Detail;
+            RebuildMainContent();
+            return;
+        }
+
+        _isBiometricVerifying = true;
+        _unlockError = null;
+        RebuildMainContent();
+        try
+        {
+            _isPresentingDialog = true;
+            var result = await WindowsHelloService.VerifyUserAsync(
+                _hwnd,
+                $"Verify your identity to unlock your Nook vault ({_settings.EnsureActiveProfile().Name}).");
+            _isPresentingDialog = false;
+
+            if (!result.Verified)
+            {
+                _unlockError = result.Message;
+                RebuildMainContent();
+                return;
+            }
+
+            UnlockLockedVault(passwordInput: null, biometricVerified: true);
+        }
+        finally
+        {
+            _isPresentingDialog = false;
+            _isBiometricVerifying = false;
+            if (_isLocked) RebuildMainContent();
+        }
+    }
+
+    private void UnlockLockedVault(string? passwordInput, bool biometricVerified = false)
     {
         var cooldown = _rateLimiter.RemainingCooldownSeconds();
         if (cooldown > 0)
@@ -885,6 +980,7 @@ internal sealed partial class MainWindow : Window
             _purgedNoteIds.Clear();
             _purgedNoteIds.AddRange(unlocked.Document.PurgedNoteIds);
             _hasLoadedVault = true;
+            _hasUnsavedEdits = false;
             try
             {
                 _syncWarning = RecordAndInspectSyncWarning(_vaultStore, _syncGuard);
@@ -905,9 +1001,15 @@ internal sealed partial class MainWindow : Window
         }
         else
         {
+            if (_settings.RequireBiometricUnlock && !biometricVerified && WindowsHelloService.CheckAvailability().IsAvailable)
+            {
+                _ = UnlockWithWindowsHelloAsync();
+                return;
+            }
             _hasLoadedVault = false;
             LoadVaultIfNeeded();
             if (!_hasLoadedVault || MustConcealVault) { RebuildAll(); return; }
+            _hasUnsavedEdits = false;
         }
 
         _isLocked = false;
@@ -975,8 +1077,10 @@ internal sealed partial class MainWindow : Window
     private void ScheduleSave()
     {
         if (!_hasLoadedVault) return;
+        _hasUnsavedEdits = true;
         _saveDebounceTimer.Stop();
         _saveDebounceTimer.Start();
+        RebuildFooter();
     }
 
     private bool FlushSave()
@@ -986,9 +1090,11 @@ internal sealed partial class MainWindow : Window
         {
             if (_notes.Count == 0 && _quickLaunchItems.Count == 0) return true;
             _vaultError = "The vault is not loaded, so the in-memory changes cannot be saved. Keep Nook open.";
+            RebuildRecoveryBanner();
             RebuildFooter();
             return false;
         }
+        _isSaving = true;
         try
         {
             var document = CurrentVaultDocument();
@@ -1005,18 +1111,143 @@ internal sealed partial class MainWindow : Window
                 _purgedNoteIds.AddRange(merged.MergedDocument.PurgedNoteIds);
                 _smartBanner = $"🔄 Sync merged remote changes (+{merged.AddedNotes} new, ~{merged.UpdatedNotes} updated)";
             }
-            var hadWarning = _vaultError is not null || _syncWarning is not null;
+            _hasUnsavedEdits = false;
             _vaultError = null;
             _syncWarning = null;
-            if (hadWarning) RebuildFooter();
+            RebuildRecoveryBanner();
+            RebuildFooter();
             return true;
         }
         catch (Exception ex)
         {
             _vaultError = ex.Message;
+            RebuildRecoveryBanner();
             RebuildFooter();
             return false;
         }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private void ExportEncryptedRecoveryCopy()
+    {
+        if (_isLocked || MustConcealVault || !_hasLoadedVault) return;
+        _isPresentingDialog = true;
+        var password = WindowsPromptHelper.PromptPassword(
+            this,
+            "Export Encrypted Recovery Copy",
+            "Enter a password (min 6 chars) to encrypt a standalone .nookbackup recovery copy of your in-memory vault without touching the primary vault file:");
+        _isPresentingDialog = false;
+        if (string.IsNullOrWhiteSpace(password)) return;
+
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Save Encrypted Recovery Copy",
+            FileName = $"nook-recovery-{DateTime.Now:yyyy-MM-dd-HHmmss}.nookbackup",
+            Filter = "Nook Encrypted Backup (*.nookbackup)|*.nookbackup"
+        };
+        _isPresentingDialog = true;
+        var ok = dlg.ShowDialog(this) == true;
+        _isPresentingDialog = false;
+        if (!ok) return;
+
+        try
+        {
+            var bytes = _vaultStore.ExportEncryptedBackup(
+                CurrentVaultDocument(),
+                password,
+                kdf: VaultKdfAlgorithm.Argon2id,
+                keyfileBytes: _selectedKeyfileBytes ?? ReadOnlySpan<byte>.Empty);
+            File.WriteAllBytes(dlg.FileName, bytes);
+            _smartBanner = $"Exported encrypted recovery copy: {Path.GetFileName(dlg.FileName)}";
+            RebuildFooter();
+        }
+        catch (Exception ex)
+        {
+            _vaultError = $"Recovery copy export failed: {ex.Message}";
+            RebuildRecoveryBanner();
+            RebuildFooter();
+        }
+    }
+
+    private void KeepBothAndReloadDiskVault()
+    {
+        if (_isLocked || MustConcealVault || !_hasLoadedVault) return;
+        string preservedPath;
+        try
+        {
+            // Fail-closed: preserve encrypted local conflict copy BEFORE reloading or releasing in-memory edits.
+            preservedPath = _vaultStore.PreservePendingConflict(CurrentVaultDocument(), _sessionKey);
+        }
+        catch (Exception ex)
+        {
+            _vaultError = $"Could not preserve encrypted local conflict copy ({ex.Message}). Your in-memory edits were kept open.";
+            RebuildRecoveryBanner();
+            RebuildFooter();
+            return;
+        }
+
+        var preservedName = Path.GetFileName(preservedPath);
+        if (_protectionMode == VaultProtectionMode.Keychain)
+        {
+            try
+            {
+                var activeProfile = _settings.EnsureActiveProfile();
+                var freshStore = CreateVaultStoreForProfile(activeProfile);
+                var freshDoc = freshStore.LoadOrInitialize();
+                _vaultStore = freshStore;
+                _syncGuard = new VaultSyncGuard();
+                _notes = freshDoc.Notes;
+                _quickLaunchItems = freshDoc.QuickLaunchItems;
+                _purgedNoteIds.Clear();
+                _purgedNoteIds.AddRange(freshDoc.PurgedNoteIds);
+                _hasUnsavedEdits = false;
+                _vaultError = null;
+                _syncWarning = RecordAndInspectSyncWarning(_vaultStore, _syncGuard);
+                InvalidateVaultCaches();
+                _selectedNoteId = FilteredNotes.FirstOrDefault()?.Id;
+                CaptureSecretBaselines();
+                _overlay = OverlayMode.None;
+                _smartBanner = $"Preserved local copy '{preservedName}' and reloaded disk vault";
+                RebuildAll();
+            }
+            catch (Exception ex)
+            {
+                _vaultError = $"Saved local copy '{preservedName}', but reloading disk vault failed: {ex.Message}";
+                RebuildRecoveryBanner();
+                RebuildFooter();
+            }
+            return;
+        }
+
+        // For Master Password vaults, safely lock after preserving the encrypted local copy so re-entering the passphrase authenticates the on-disk revision cleanly.
+        _probeCts?.Cancel();
+        _endpointStatuses.Clear();
+        _revealedSecretIds.Clear();
+        _baselineSecretValues.Clear();
+        _baselineNoteSnapshots.Clear();
+        _undoPreviousNote = null;
+        _undoCreatedIds = null;
+        _notes.Clear();
+        _quickLaunchItems.Clear();
+        _liveTotpBindings.Clear();
+        InvalidateVaultCaches();
+        _selectedNoteId = null;
+        _searchQuery = string.Empty;
+        _sessionKey?.Wipe();
+        _sessionKey = null;
+        _hasLoadedVault = false;
+        _hasUnsavedEdits = false;
+        _isLocked = true;
+        _vaultError = null;
+        _syncWarning = null;
+        _overlay = OverlayMode.None;
+        _vaultStore = CreateVaultStoreForProfile(_settings.EnsureActiveProfile());
+        _syncGuard = new VaultSyncGuard();
+        _unlockError = $"Preserved local edits to '{preservedName}'. Unlock to open the vault on disk.";
+        RebuildAll();
     }
 
     // MARK: - Keyboard Shortcuts & Quick-Paste
@@ -1123,22 +1354,33 @@ internal sealed partial class MainWindow : Window
     private void CreateNewNote(string? folder = null)
     {
         if (_isLocked || MustConcealVault) return;
+        var targetFolder = folder ?? (_navigation.Kind == VaultNavigationKind.Folder ? _navigation.FolderName : null);
         var now = DateTimeOffset.UtcNow;
         var note = new NoteItem
         {
             Title = "New Note",
-            Folder = folder,
+            Folder = targetFolder,
             Mode = NoteMode.Basic,
             Category = NoteCategory.Note,
+            IsPinned = folder is null && _navigation.Kind == VaultNavigationKind.Favorites,
             CreatedAt = now,
             UpdatedAt = now
         };
         _notes.Insert(0, note);
-        if (note.NormalizedFolder is { } f) _collapsedFolders.Remove(f);
-        _isViewingTrash = false;
+        if (note.NormalizedFolder is { } f)
+        {
+            _collapsedFolders.Remove(f);
+            if (folder is not null) _navigation = VaultNavigation.ForFolder(f);
+        }
+        else if (_navigation.Kind == VaultNavigationKind.Trash)
+        {
+            _navigation = VaultNavigation.All;
+        }
+        _listFilter = NoteListFilter.All;
         _overlay = OverlayMode.None;
         _searchQuery = string.Empty;
         _selectedNoteId = note.Id;
+        _narrowShowsDetail = true;
         _revealedSecretIds.Clear();
         ScheduleSave();
         RebuildAll();
@@ -1159,6 +1401,35 @@ internal sealed partial class MainWindow : Window
         CreateNewNote(trimmed);
         _smartBanner = $"Created folder '{trimmed}'";
         RebuildFooter();
+    }
+
+    private void RenameFolder(string oldName)
+    {
+        if (_isLocked || MustConcealVault) return;
+        _isPresentingDialog = true;
+        var rawName = WindowsPromptHelper.PromptText(
+            this,
+            "Rename Folder",
+            $"Enter a new name for folder '{oldName}':",
+            oldName);
+        _isPresentingDialog = false;
+        var trimmed = rawName?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed) || string.Equals(trimmed, oldName, StringComparison.Ordinal)) return;
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var n in _notes.Where(n => !n.IsTrashed && string.Equals(n.NormalizedFolder, oldName, StringComparison.OrdinalIgnoreCase)))
+        {
+            n.Folder = trimmed;
+            n.UpdatedAt = now;
+        }
+        if (_navigation.Kind == VaultNavigationKind.Folder &&
+            string.Equals(_navigation.FolderName, oldName, StringComparison.OrdinalIgnoreCase))
+        {
+            _navigation = VaultNavigation.ForFolder(trimmed);
+        }
+        FlushSave();
+        _smartBanner = $"Renamed folder '{oldName}' → '{trimmed}'";
+        RebuildAll();
     }
 
     // MARK: - Quick Launch Health Probes

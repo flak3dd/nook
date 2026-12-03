@@ -79,6 +79,104 @@ public enum BackupVerificationState: String, Codable, Equatable, Sendable, CaseI
     }
 }
 
+/// Sort order for the middle-column note list.
+public enum NoteListSortOrder: String, Codable, CaseIterable, Identifiable, Sendable {
+    case updatedDescending
+    case titleAscending
+    case category
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .updatedDescending: return "Recently Updated"
+        case .titleAscending: return "Title A–Z"
+        case .category: return "Category"
+        }
+    }
+}
+
+/// Quick hygiene / capability filter chips in the middle-column note list.
+public enum NoteListFilter: String, Codable, CaseIterable, Identifiable, Sendable {
+    case all
+    case has2FA
+    case expiring
+    case reused
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .all: return "All"
+        case .has2FA: return "2FA"
+        case .expiring: return "Expiring"
+        case .reused: return "Reused"
+        }
+    }
+}
+
+/// Non-secret summary produced by a real in-memory decryption verification of a `.nookbackup` file.
+public struct BackupVerificationResult: Equatable, Sendable {
+    public let noteCount: Int
+    public let activeNoteCount: Int
+    public let trashedNoteCount: Int
+    public let secretCount: Int
+    public let quickLaunchCount: Int
+    public let kdfName: String
+    public let verifiedAt: Date
+
+    public init(
+        noteCount: Int,
+        activeNoteCount: Int,
+        trashedNoteCount: Int,
+        secretCount: Int,
+        quickLaunchCount: Int,
+        kdfName: String,
+        verifiedAt: Date = Date()
+    ) {
+        self.noteCount = noteCount
+        self.activeNoteCount = activeNoteCount
+        self.trashedNoteCount = trashedNoteCount
+        self.secretCount = secretCount
+        self.quickLaunchCount = quickLaunchCount
+        self.kdfName = kdfName
+        self.verifiedAt = verifiedAt
+    }
+
+    public var summaryText: String {
+        "\(activeNoteCount) active \(activeNoteCount == 1 ? "note" : "notes") · \(secretCount) \(secretCount == 1 ? "secret" : "secrets") · \(kdfName)"
+    }
+}
+
+/// Non-secret metadata snapshot of the on-disk vault file for conflict resolution UI.
+public struct VaultDiskConflictSummary: Equatable, Sendable {
+    public let vaultPath: String
+    public let fileExists: Bool
+    public let fileSizeBytes: Int64?
+    public let modifiedAt: Date?
+    public let headerDescription: String?
+    public let readError: String?
+    public let conflictCopyPaths: [String]
+
+    public init(
+        vaultPath: String,
+        fileExists: Bool,
+        fileSizeBytes: Int64?,
+        modifiedAt: Date?,
+        headerDescription: String?,
+        readError: String?,
+        conflictCopyPaths: [String]
+    ) {
+        self.vaultPath = vaultPath
+        self.fileExists = fileExists
+        self.fileSizeBytes = fileSizeBytes
+        self.modifiedAt = modifiedAt
+        self.headerDescription = headerDescription
+        self.readError = readError
+        self.conflictCopyPaths = conflictCopyPaths
+    }
+}
+
 /// Which part of the vault the navigation rail is showing. Existing note data is not changed.
 public enum VaultNavigation: Equatable, Sendable {
     case all

@@ -264,14 +264,45 @@ struct SettingsOverlayView: View {
 
                     // Disk Encryption & Theft Protection Card
                     encryptionCard
-                    Text("Backup: \(viewModel.settings.backupVerification.label)")
-                        .font(.nook(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(pastel: palette.primaryInk))
-                        .accessibilityLabel("Backup status \(viewModel.settings.backupVerification.label)")
-                    Button("I completed a restore test into a separate vault") {
-                        viewModel.updateSettings { $0.backupVerification = .restoreTested }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: viewModel.settings.backupVerification == .restoreTested ? "checkmark.seal.fill" : "exclamationmark.shield")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color(pastel: palette.accent))
+                            Text("Backup Status: \(viewModel.settings.backupVerification.label)")
+                                .font(.nook(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Color(pastel: palette.primaryInk))
+                                .accessibilityLabel("Backup status \(viewModel.settings.backupVerification.label)")
+                            Spacer()
+                            Button("Verify Backup…") {
+                                settingsGroup = .backup
+                                runVerifyBackupDialog()
+                            }
+                            .buttonStyle(.nookTactile)
+                            .font(.nook(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Color.nookOnAccent(for: palette))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(pastel: palette.accent), in: Capsule())
+                            .nookControl("Verify Backup", hint: "Decrypts a .nookbackup file in memory without modifying this vault")
+                        }
+                        if let verified = viewModel.lastBackupVerificationResult {
+                            Text("Verified in-memory restore test: \(verified.summaryText)")
+                                .font(.nook(size: 11))
+                                .foregroundStyle(Color(pastel: palette.secondaryInk))
+                        } else {
+                            Text("A backup is only marked restore-tested after Nook successfully decrypts and validates it non-destructively.")
+                                .font(.nook(size: 11))
+                                .foregroundStyle(Color(pastel: palette.secondaryInk))
+                        }
                     }
-                    .nookControl("Mark backup restore-tested", hint: "Only after you restored the backup somewhere other than this vault")
+                    .padding(11)
+                    .background(Color(pastel: palette.secretRowBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .stroke(Color(pastel: palette.border).opacity(0.75), lineWidth: 1)
+                    )
                     }
 
                     if settingsGroup == .backup || settingsGroup == .advanced {
@@ -571,17 +602,28 @@ struct SettingsOverlayView: View {
                     Button("Export Backup…") {
                         runExportBackupDialog()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.nookTactile)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.nookOnAccent(for: palette))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color(pastel: palette.accent), in: Capsule())
+
+                    Button("Verify Backup…") {
+                        runVerifyBackupDialog()
+                    }
+                    .buttonStyle(.nookTactile)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color(pastel: palette.accent))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(Color(pastel: palette.accentSoft), in: Capsule())
+                    .help("Non-destructive restore test: decrypts a .nookbackup in memory without altering this vault")
 
                     Button("Merge Backup…") {
                         runImportBackupDialog(replaceExisting: false)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.nookTactile)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color(pastel: palette.primaryInk))
                     .padding(.horizontal, 10)
@@ -591,9 +633,15 @@ struct SettingsOverlayView: View {
                     Button("Restore & Replace…") {
                         runImportBackupDialog(replaceExisting: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.nookTactile)
                     .font(.system(size: 11))
                     .foregroundStyle(Color(pastel: palette.secondaryInk))
+                }
+
+                if let verified = viewModel.lastBackupVerificationResult {
+                    Label("Restore-verified: \(verified.summaryText)", systemImage: "checkmark.seal.fill")
+                        .font(.nook(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(pastel: palette.accent))
                 }
 
                 if let msg = backupFeedback {
@@ -844,6 +892,35 @@ struct SettingsOverlayView: View {
         } catch {
             backupFeedbackIsError = true
             backupFeedback = error.localizedDescription
+        }
+    }
+
+    private func runVerifyBackupDialog() {
+        let trimmed = backupPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 6 else {
+            backupFeedbackIsError = true
+            backupFeedback = "Enter the backup password first so Nook can run a non-destructive restore test."
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.title = "Verify Encrypted .nookbackup (Non-Destructive Restore Test)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+
+        viewModel.isPresentingFileDialog = true
+        let response = panel.runModal()
+        viewModel.isPresentingFileDialog = false
+
+        guard response == .OK, let url = panel.url else { return }
+        do {
+            let result = try viewModel.verifyEncryptedBackup(from: url, passphrase: backupPassphrase)
+            backupFeedbackIsError = false
+            backupFeedback = "Restore test passed (\(url.lastPathComponent)): \(result.summaryText). Active vault was not modified."
+        } catch {
+            backupFeedbackIsError = true
+            backupFeedback = "Backup verification failed: \(error.localizedDescription)"
         }
     }
 

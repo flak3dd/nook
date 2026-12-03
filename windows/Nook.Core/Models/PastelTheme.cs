@@ -10,6 +10,38 @@ public readonly record struct PastelColor(byte R, byte G, byte B, byte A = 255)
         (byte)(hex & 0xFF),
         (byte)Math.Clamp((int)Math.Round(alpha * 255.0), 0, 255)
     );
+
+    public PastelColor CompositeOver(PastelColor background)
+    {
+        if (A == 255) return this;
+        var alpha = A / 255.0;
+        var inv = 1.0 - alpha;
+        return new PastelColor(
+            (byte)Math.Clamp((int)Math.Round(R * alpha + background.R * inv), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(G * alpha + background.G * inv), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(B * alpha + background.B * inv), 0, 255),
+            255);
+    }
+
+    public double RelativeLuminance()
+    {
+        static double Linearize(byte channel)
+        {
+            var s = channel / 255.0;
+            return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Linearize(R) + 0.7152 * Linearize(G) + 0.0722 * Linearize(B);
+    }
+
+    public static double ContrastRatio(PastelColor foreground, PastelColor background)
+    {
+        var fg = foreground.A < 255 ? foreground.CompositeOver(background) : foreground;
+        var l1 = fg.RelativeLuminance();
+        var l2 = background.RelativeLuminance();
+        var hi = Math.Max(l1, l2);
+        var lo = Math.Min(l1, l2);
+        return (hi + 0.05) / (lo + 0.05);
+    }
 }
 
 public sealed record PastelPalette(
@@ -100,14 +132,14 @@ public static class PastelThemeExtensions
             HeaderBackground: PastelColor.FromHex(0xE7F7ED, 0.94),
             SidebarBackground: PastelColor.FromHex(0xECF9F1, 0.85),
             EditorBackground: PastelColor.FromHex(0xFFFFFF, 0.88),
-            SelectedCard: PastelColor.FromHex(0xDCF5E5),
+            SelectedCard: PastelColor.FromHex(0xE0F6E9),
             IdleCard: PastelColor.FromHex(0xFFFFFF, 0.82),
             SecretRowBackground: PastelColor.FromHex(0xFFFFFF, 0.96),
             Border: PastelColor.FromHex(0xBBE3CA),
             PrimaryInk: PastelColor.FromHex(0x1E2923),
-            SecondaryInk: PastelColor.FromHex(0x55685D),
-            Accent: PastelColor.FromHex(0x2B8253),
-            AccentSoft: PastelColor.FromHex(0xD7F2E2),
+            SecondaryInk: PastelColor.FromHex(0x4E6156),
+            Accent: PastelColor.FromHex(0x1E6D43),
+            AccentSoft: PastelColor.FromHex(0xDCF4E6),
             Swatch: PastelColor.FromHex(0xC8EDD6)),
 
         PastelTheme.Lavender => new PastelPalette(
@@ -115,14 +147,14 @@ public static class PastelThemeExtensions
             HeaderBackground: PastelColor.FromHex(0xEEE9FF, 0.94),
             SidebarBackground: PastelColor.FromHex(0xF1EEFF, 0.85),
             EditorBackground: PastelColor.FromHex(0xFFFFFF, 0.88),
-            SelectedCard: PastelColor.FromHex(0xE6DFFF),
+            SelectedCard: PastelColor.FromHex(0xEAE4FF),
             IdleCard: PastelColor.FromHex(0xFFFFFF, 0.82),
             SecretRowBackground: PastelColor.FromHex(0xFFFFFF, 0.96),
             Border: PastelColor.FromHex(0xCFC3F7),
             PrimaryInk: PastelColor.FromHex(0x232033),
-            SecondaryInk: PastelColor.FromHex(0x5D5876),
+            SecondaryInk: PastelColor.FromHex(0x585270),
             Accent: PastelColor.FromHex(0x5B3FC4),
-            AccentSoft: PastelColor.FromHex(0xE4DCFF),
+            AccentSoft: PastelColor.FromHex(0xE8E1FF),
             Swatch: PastelColor.FromHex(0xD9CFFF)),
 
         PastelTheme.Buttercream => new PastelPalette(
@@ -130,14 +162,14 @@ public static class PastelThemeExtensions
             HeaderBackground: PastelColor.FromHex(0xFFF3DB, 0.94),
             SidebarBackground: PastelColor.FromHex(0xFFF6E5, 0.85),
             EditorBackground: PastelColor.FromHex(0xFFFFFF, 0.88),
-            SelectedCard: PastelColor.FromHex(0xFDEBC8),
+            SelectedCard: PastelColor.FromHex(0xFEEFD0),
             IdleCard: PastelColor.FromHex(0xFFFFFF, 0.82),
             SecretRowBackground: PastelColor.FromHex(0xFFFFFF, 0.96),
             Border: PastelColor.FromHex(0xEFD29E),
             PrimaryInk: PastelColor.FromHex(0x2A2318),
-            SecondaryInk: PastelColor.FromHex(0x6B5D47),
-            Accent: PastelColor.FromHex(0xB35E19),
-            AccentSoft: PastelColor.FromHex(0xFCE8C3),
+            SecondaryInk: PastelColor.FromHex(0x625540),
+            Accent: PastelColor.FromHex(0x8F490D),
+            AccentSoft: PastelColor.FromHex(0xFDECC8),
             Swatch: PastelColor.FromHex(0xF9DFB0)),
 
         PastelTheme.SkySorbet => new PastelPalette(
@@ -145,14 +177,14 @@ public static class PastelThemeExtensions
             HeaderBackground: PastelColor.FromHex(0xE5F2FF, 0.94),
             SidebarBackground: PastelColor.FromHex(0xEBF5FF, 0.85),
             EditorBackground: PastelColor.FromHex(0xFFFFFF, 0.88),
-            SelectedCard: PastelColor.FromHex(0xD9ECFF),
+            SelectedCard: PastelColor.FromHex(0xE0F0FF),
             IdleCard: PastelColor.FromHex(0xFFFFFF, 0.82),
             SecretRowBackground: PastelColor.FromHex(0xFFFFFF, 0.96),
             Border: PastelColor.FromHex(0xB6D8FA),
             PrimaryInk: PastelColor.FromHex(0x1B2530),
-            SecondaryInk: PastelColor.FromHex(0x526478),
-            Accent: PastelColor.FromHex(0x1D6FB8),
-            AccentSoft: PastelColor.FromHex(0xD6EBFF),
+            SecondaryInk: PastelColor.FromHex(0x4C5E72),
+            Accent: PastelColor.FromHex(0x165E9F),
+            AccentSoft: PastelColor.FromHex(0xDCEEFF),
             Swatch: PastelColor.FromHex(0xC4E2FF)),
 
         PastelTheme.MidnightSakura => new PastelPalette(
@@ -165,7 +197,7 @@ public static class PastelThemeExtensions
             SecretRowBackground: PastelColor.FromHex(0x261D2C, 0.98),
             Border: PastelColor.FromHex(0x54384E),
             PrimaryInk: PastelColor.FromHex(0xF7ECF0),
-            SecondaryInk: PastelColor.FromHex(0xBFA9B5),
+            SecondaryInk: PastelColor.FromHex(0xC6B1BC),
             Accent: PastelColor.FromHex(0xF48FB1),
             AccentSoft: PastelColor.FromHex(0x452437),
             Swatch: PastelColor.FromHex(0xC25982)),
@@ -180,7 +212,7 @@ public static class PastelThemeExtensions
             SecretRowBackground: PastelColor.FromHex(0x1C2821, 0.98),
             Border: PastelColor.FromHex(0x334D3E),
             PrimaryInk: PastelColor.FromHex(0xEBF6EF),
-            SecondaryInk: PastelColor.FromHex(0x9FB8A8),
+            SecondaryInk: PastelColor.FromHex(0xA6C0B0),
             Accent: PastelColor.FromHex(0x7ED4A3),
             AccentSoft: PastelColor.FromHex(0x213E2E),
             Swatch: PastelColor.FromHex(0x4B996E)),
@@ -195,7 +227,7 @@ public static class PastelThemeExtensions
             SecretRowBackground: PastelColor.FromHex(0x211E32, 0.98),
             Border: PastelColor.FromHex(0x463E6B),
             PrimaryInk: PastelColor.FromHex(0xF0EDFA),
-            SecondaryInk: PastelColor.FromHex(0xAEA7C9),
+            SecondaryInk: PastelColor.FromHex(0xB6AFD1),
             Accent: PastelColor.FromHex(0xB9A3FA),
             AccentSoft: PastelColor.FromHex(0x332B52),
             Swatch: PastelColor.FromHex(0x7E69C9)),
@@ -210,7 +242,7 @@ public static class PastelThemeExtensions
             SecretRowBackground: PastelColor.FromHex(0x1B2632, 0.98),
             Border: PastelColor.FromHex(0x334A61),
             PrimaryInk: PastelColor.FromHex(0xEAF3FB),
-            SecondaryInk: PastelColor.FromHex(0x9CB2C9),
+            SecondaryInk: PastelColor.FromHex(0xA3B9D0),
             Accent: PastelColor.FromHex(0x7EC4F8),
             AccentSoft: PastelColor.FromHex(0x203950),
             Swatch: PastelColor.FromHex(0x4E8FC2)),
@@ -220,14 +252,14 @@ public static class PastelThemeExtensions
             HeaderBackground: PastelColor.FromHex(0xFFECF2, 0.94),
             SidebarBackground: PastelColor.FromHex(0xFFF1F5, 0.85),
             EditorBackground: PastelColor.FromHex(0xFFFFFF, 0.88),
-            SelectedCard: PastelColor.FromHex(0xFDE2EC),
+            SelectedCard: PastelColor.FromHex(0xFDE6EF),
             IdleCard: PastelColor.FromHex(0xFFFFFF, 0.82),
             SecretRowBackground: PastelColor.FromHex(0xFFFFFF, 0.96),
             Border: PastelColor.FromHex(0xF3C5D5),
             PrimaryInk: PastelColor.FromHex(0x24202E),
-            SecondaryInk: PastelColor.FromHex(0x615A70),
-            Accent: PastelColor.FromHex(0xC23B72),
-            AccentSoft: PastelColor.FromHex(0xFCE0EB),
+            SecondaryInk: PastelColor.FromHex(0x5B546A),
+            Accent: PastelColor.FromHex(0xA1285B),
+            AccentSoft: PastelColor.FromHex(0xFCE4EE),
             Swatch: PastelColor.FromHex(0xFAD1E0))
     };
 

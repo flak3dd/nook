@@ -1,6 +1,53 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace Nook.Portable.Core;
+
+public enum UsbEjectOutcomeKind
+{
+    Ejected,
+    BusyOrBlocked,
+    NotRemovable,
+    UnsupportedPlatform,
+    Failed
+}
+
+public sealed record UsbEjectAttemptResult(
+    UsbEjectOutcomeKind Kind,
+    string Message,
+    int? Win32Error = null);
+
+public enum SafeEjectStageStatus
+{
+    Pending,
+    InProgress,
+    Succeeded,
+    Blocked,
+    Failed,
+    Skipped
+}
+
+public sealed record SafeEjectStageItem(
+    int StepNumber,
+    string Title,
+    SafeEjectStageStatus Status,
+    string Detail);
+
+public sealed class SafeEjectProgressState
+{
+    public SafeEjectStageItem FlushVault { get; set; } = new(1, "1. Flush vault", SafeEjectStageStatus.Pending, "Waiting to flush encrypted vault changes");
+    public SafeEjectStageItem LockAndWipeKeys { get; set; } = new(2, "2. Lock & wipe keys", SafeEjectStageStatus.Pending, "Waiting to wipe in-memory keys and clipboard");
+    public SafeEjectStageItem CloseHandles { get; set; } = new(3, "3. Close handles", SafeEjectStageStatus.Pending, "Waiting to close watchers, IPC, and directory handles");
+    public SafeEjectStageItem OsUsbEject { get; set; } = new(4, "4. OS USB Eject", SafeEjectStageStatus.Pending, "Waiting to request OS removable media ejection");
+
+    public bool VaultIsLocked => LockAndWipeKeys.Status == SafeEjectStageStatus.Succeeded;
+    public bool IsBlockedOnOsEject => OsUsbEject.Status is SafeEjectStageStatus.Blocked or SafeEjectStageStatus.Failed;
+    public bool IsAbortedBeforeLock => FlushVault.Status == SafeEjectStageStatus.Failed && !VaultIsLocked;
+    public string? SummaryMessage { get; set; }
+
+    public IReadOnlyList<SafeEjectStageItem> AllStages =>
+        [FlushVault, LockAndWipeKeys, CloseHandles, OsUsbEject];
+}
 
 public sealed record PortableDriveContext(
     string RootPath,
@@ -64,6 +111,153 @@ public static class UsbDriveHelper
         if (upper is < 'A' or > 'Z') return false;
         var bit = 1u << (upper - 'A');
         return (unitMask & bit) != 0;
+    }
+
+    private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
+    private const uint FileShareRead = 0x00000001;
+    private const uint FileShareWrite = 0x00000002;
+    private const uint OpenExisting = 3;
+    private const uint FsctlLockVolume = 0x00090018;
+    private const uint FsctlDismountVolume = 0x00090020;
+    private const uint IoctlStorageMediaRemoval = 0x002D4804;
+    private const uint IoctlStorageEjectMedia = 0x002D4808;
+    private const int ErrorAccessDenied = 5;
+    private const int ErrorSharingViolation = 32;
+    private const int ErrorLockViolation = 33;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(
+        IntPtr hDevice,
+        uint dwIoControlCode,
+        IntPtr lpInBuffer,
+        uint nInBufferSize,
+        IntPtr lpOutBuffer,
+        uint nOutBufferSize,
+        out uint lpBytesReturned,
+        IntPtr lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(
+        IntPtr hDevice,
+        uint dwIoControlCode,
+        ref byte lpInBuffer,
+        uint nInBufferSize,
+        IntPtr lpOutBuffer,
+        uint nOutBufferSize,
+        out uint lpBytesReturned,
+        IntPtr lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    /// <summary>
+    /// Attempts a real Win32 volume lock, dismount, and media eject so the UI can report honest
+    /// completion or blocked/busy handles instead of assuming a fire-and-forget eject succeeded.
+    /// </summary>
+    public static UsbEjectAttemptResult TryEjectVolumeSynchronously(char? driveLetter)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return new UsbEjectAttemptResult(
+                UsbEjectOutcomeKind.UnsupportedPlatform,
+                "Windows OS USB ejection is only available on Windows.");
+        }
+
+        if (driveLetter is null)
+        {
+            return new UsbEjectAttemptResult(
+                UsbEjectOutcomeKind.NotRemovable,
+                "No removable drive letter is associated with this workspace.");
+        }
+
+        var upper = char.ToUpperInvariant(driveLetter.Value);
+        if (upper is < 'A' or > 'Z')
+        {
+            return new UsbEjectAttemptResult(
+                UsbEjectOutcomeKind.NotRemovable,
+                $"'{driveLetter}' is not a valid Windows drive letter.");
+        }
+
+        var devicePath = $@"\\.\{upper}:";
+        var handle = CreateFileW(
+            devicePath,
+            GenericRead | GenericWrite,
+            FileShareRead | FileShareWrite,
+            IntPtr.Zero,
+            OpenExisting,
+            0,
+            IntPtr.Zero);
+
+        if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+        {
+            var err = Marshal.GetLastWin32Error();
+            if (err is ErrorAccessDenied or ErrorSharingViolation or ErrorLockViolation)
+            {
+                return new UsbEjectAttemptResult(
+                    UsbEjectOutcomeKind.BusyOrBlocked,
+                    $"Drive {upper}: cannot be locked right now (Win32 error {err}). Close open files, Explorer windows, terminals, or exit Nook Portable if it is running directly from {upper}:.",
+                    err);
+            }
+            return new UsbEjectAttemptResult(
+                UsbEjectOutcomeKind.Failed,
+                $"Could not open volume {upper}: for safe eject (Win32 error {err}).",
+                err);
+        }
+
+        try
+        {
+            if (!DeviceIoControl(handle, FsctlLockVolume, IntPtr.Zero, 0, IntPtr.Zero, 0, out _, IntPtr.Zero))
+            {
+                var err = Marshal.GetLastWin32Error();
+                return new UsbEjectAttemptResult(
+                    UsbEjectOutcomeKind.BusyOrBlocked,
+                    $"Drive {upper}: still has open handles (Win32 error {err}). Close files/terminals on {upper}: or use \"Exit Without OS Eject\" (required when NookPortable.exe itself runs from {upper}:) and eject from Windows taskbar.",
+                    err);
+            }
+
+            if (!DeviceIoControl(handle, FsctlDismountVolume, IntPtr.Zero, 0, IntPtr.Zero, 0, out _, IntPtr.Zero))
+            {
+                var err = Marshal.GetLastWin32Error();
+                return new UsbEjectAttemptResult(
+                    UsbEjectOutcomeKind.BusyOrBlocked,
+                    $"Drive {upper}: could not be dismounted cleanly (Win32 error {err}).",
+                    err);
+            }
+
+            byte preventRemoval = 0;
+            _ = DeviceIoControl(handle, IoctlStorageMediaRemoval, ref preventRemoval, sizeof(byte), IntPtr.Zero, 0, out _, IntPtr.Zero);
+
+            if (!DeviceIoControl(handle, IoctlStorageEjectMedia, IntPtr.Zero, 0, IntPtr.Zero, 0, out _, IntPtr.Zero))
+            {
+                var err = Marshal.GetLastWin32Error();
+                return new UsbEjectAttemptResult(
+                    UsbEjectOutcomeKind.BusyOrBlocked,
+                    $"Drive {upper}: was dismounted, but Windows could not eject the removable device (Win32 error {err}). Retry or exit without OS eject.",
+                    err);
+            }
+
+            return new UsbEjectAttemptResult(
+                UsbEjectOutcomeKind.Ejected,
+                $"Drive {upper}: was safely locked, dismounted, and ejected by Windows.");
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
+        }
     }
 
     /// <summary>

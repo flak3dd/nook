@@ -12,15 +12,29 @@ ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 CONFIGURATION="${CONFIGURATION:-release}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 FORCE_LAUNCH=0
-if [[ "${1:-}" == "--launch" || "${1:-}" == "--update" ]]; then
-  FORCE_LAUNCH=1
+UNIVERSAL=0
+for arg in "$@"; do
+  case "$arg" in
+    --launch|--update) FORCE_LAUNCH=1 ;;
+    --universal) UNIVERSAL=1 ;;
+    *)
+      echo "Unknown option: $arg (supported: --launch, --update, --universal)" >&2
+      exit 2
+      ;;
+  esac
+done
+
+cd "$ROOT_DIR"
+if [[ "$UNIVERSAL" -eq 1 ]]; then
+  echo "==> Building Universal (arm64 + x86_64) Nook & nook CLI ($CONFIGURATION)..."
+  swift build -c "$CONFIGURATION" --arch arm64 --arch x86_64
+  BIN_DIR="$(swift build -c "$CONFIGURATION" --arch arm64 --arch x86_64 --show-bin-path)"
+else
+  echo "==> Building Nook & nook CLI ($CONFIGURATION)..."
+  swift build -c "$CONFIGURATION"
+  BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path)"
 fi
 
-echo "==> Building Nook & nook CLI ($CONFIGURATION)..."
-cd "$ROOT_DIR"
-swift build -c "$CONFIGURATION"
-
-BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path)"
 EXECUTABLE_PATH="$BIN_DIR/Nook"
 CLI_EXECUTABLE_PATH="$BIN_DIR/nook-cli"
 
@@ -107,11 +121,14 @@ if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
 fi
 codesign "${SIGN_ARGS[@]}" "$MACOS_DIR/nook-cli"
 codesign "${SIGN_ARGS[@]}" "$APP_DIR"
-if [[ "$CODESIGN_IDENTITY" != "-" && -n "${APPLE_ID:-}" ]]; then
+codesign --verify --deep --strict "$APP_DIR"
+if [[ "$CODESIGN_IDENTITY" != "-" && ( -n "${APPLE_ID:-}" || -n "${APPLE_NOTARY_KEY:-}" ) ]]; then
   "$ROOT_DIR/scripts/notarize-macos.sh" "$APP_DIR"
+elif [[ "$CODESIGN_IDENTITY" == "-" ]]; then
+  echo "    Note: ad-hoc signed locally. Set CODESIGN_IDENTITY (Developer ID Application) and APPLE_ID/APPLE_NOTARY_KEY for notarized public distribution."
 fi
 
-echo "==> Built: $APP_DIR (v1.1.0) + CLI: $BUILD_DIR/nook-cli"
+echo "==> Built: $APP_DIR (v1.1.0) + CLI: $BUILD_DIR/nook-cli ($(lipo -archs "$MACOS_DIR/Nook" 2>/dev/null || uname -m))"
 
 if [[ "$WAS_RUNNING" -eq 1 || "$FORCE_LAUNCH" -eq 1 ]]; then
   echo "==> Relaunching updated Nook.app (v1.1.0)..."

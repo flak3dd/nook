@@ -98,6 +98,17 @@ public enum BackupVerificationState
     [JsonStringEnumMemberName("unknown")] Unknown
 }
 
+public static class BackupVerificationStateExtensions
+{
+    public static string DisplayLabel(this BackupVerificationState state) => state switch
+    {
+        BackupVerificationState.NotCreated => "Not created",
+        BackupVerificationState.CreatedNotTested => "Created, not yet restore-tested",
+        BackupVerificationState.RestoreTested => "Restore test completed",
+        _ => "Status unknown"
+    };
+}
+
 public sealed class AppSettings
 {
     public const string AppVersion = "1.1.0";
@@ -107,6 +118,8 @@ public sealed class AppSettings
     public WinHotKeyShortcut SummonShortcut { get; set; } = WinHotKeyShortcut.DefaultSummon;
     public AutoLockDuration AutoLock { get; set; } = AutoLockDuration.FiveMinutes;
     public ClipboardClearDuration ClipboardClear { get; set; } = ClipboardClearDuration.ThirtySeconds;
+    public bool RequireBiometricUnlock { get; set; }
+    public bool IsQuickLaunchCollapsed { get; set; }
     public bool HideOnOutsideClick { get; set; } = true;
     public bool HideFromScreenShare { get; set; } = true;
     public bool QuickPasteAutoDismiss { get; set; } = true;
