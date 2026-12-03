@@ -139,7 +139,7 @@ internal sealed partial class PortableMainWindow : Window
                 _sidebarHost.Child = BuildPortableSidebar();
                 if (_selectedNoteId != prevSelected)
                 {
-                    _editorHost.Child = SelectedNote is { } active ? BuildEditor(active, ReusedSecretIds) : new Border { Background = BrushOf(Palette.EditorBackground) };
+                    _editorHost.Child = SelectedNote is { } active ? BuildEditor(active, ReusedSecretIds) : BuildPortableEmptyEditor();
                 }
             }
             else
@@ -167,7 +167,27 @@ internal sealed partial class PortableMainWindow : Window
         grid.Children.Add(searchBorder);
 
         var actions = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        actions.Children.Add(MakeBtn("+ Note", p.AccentSoft, p.Accent, () => CreateNewNote(), unlocked && !_isReadOnly));
+        actions.Children.Add(SharedVaultUiBuilders.MakeProminentNoteButton(
+            "+ New Note",
+            EffectiveTheme,
+            p,
+            () => CreateNewNote(),
+            unlocked && !_isReadOnly,
+            "New Note (Ctrl+N)"));
+        actions.Children.Add(SharedVaultUiBuilders.MakeProminentFolderButton(
+            "+ Folder",
+            p,
+            PromptCreateFolder,
+            unlocked && !_isReadOnly,
+            "New Folder (Ctrl+Shift+F)"));
+        actions.Children.Add(new Border
+        {
+            Width = 1,
+            Height = 20,
+            Background = BrushOf(p.Border, 0.7),
+            Margin = new Thickness(5, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
         actions.Children.Add(MakeBtn("✨", _overlay == OverlayMode.SmartImport && !_smartImportDirTab ? p.AccentSoft : p.IdleCard, p.Accent, () => OpenSmartImport(directoryTab: false), unlocked && !_isReadOnly, "Smart Credential Import (Ctrl+Shift+N)"));
         actions.Children.Add(MakeBtn("📂", _overlay == OverlayMode.SmartImport && _smartImportDirTab ? p.AccentSoft : p.IdleCard, p.Accent, () => OpenSmartImport(directoryTab: true), unlocked && !_isReadOnly, "Scan Directory for Keys, APIs & .env Configs (Ctrl+Shift+D)"));
         actions.Children.Add(MakeBtn("🛡", _overlay == OverlayMode.SecurityHealth ? p.AccentSoft : p.IdleCard, p.Accent, () => { _overlay = _overlay == OverlayMode.SecurityHealth ? OverlayMode.None : OverlayMode.SecurityHealth; RebuildAll(); }, unlocked, "Security Health Dashboard & Expiry Alerts"));

@@ -89,6 +89,42 @@ internal sealed partial class MainWindow : Window
             DockPanel.SetDock(trashBar, Dock.Top);
             container.Children.Add(trashBar);
         }
+        else
+        {
+            var createBar = new Grid { Margin = new Thickness(10, 9, 10, 7) };
+            createBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            createBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            createBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var addNoteBtn = SharedVaultUiBuilders.MakeProminentNoteButton(
+                "+ New Note",
+                EffectiveTheme,
+                p,
+                () => { _overlay = OverlayMode.None; CreateNewNote(); },
+                !_isLocked && !MustConcealVault,
+                "New Note (Ctrl+N)");
+            addNoteBtn.Margin = new Thickness(0);
+            addNoteBtn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+            Grid.SetColumn(addNoteBtn, 0);
+            createBar.Children.Add(addNoteBtn);
+
+            var addFolderBtn = SharedVaultUiBuilders.MakeProminentFolderButton(
+                "+ Folder",
+                p,
+                PromptCreateFolder,
+                !_isLocked && !MustConcealVault,
+                "New Folder (Ctrl+Shift+F)");
+            addFolderBtn.Margin = new Thickness(0);
+            Grid.SetColumn(addFolderBtn, 2);
+            createBar.Children.Add(addFolderBtn);
+
+            DockPanel.SetDock(createBar, Dock.Top);
+            container.Children.Add(createBar);
+
+            var createDivider = new Border { Height = 1, Background = BrushOf(p.Border, 0.5) };
+            DockPanel.SetDock(createDivider, Dock.Top);
+            container.Children.Add(createDivider);
+        }
 
         if (TrashedNotes.Count > 0 || _isViewingTrash)
         {
@@ -388,10 +424,29 @@ internal sealed partial class MainWindow : Window
             FontSize = 14,
             FontWeight = FontWeights.SemiBold,
             Foreground = BrushOf(p.PrimaryInk),
-            Margin = new Thickness(0, 10, 0, 8),
+            Margin = new Thickness(0, 10, 0, 10),
             HorizontalAlignment = WpfHorizontalAlignment.Center
         });
-        s.Children.Add(MakePillButton("Create a Pastel Note", p.AccentSoft, p.Accent, () => CreateNewNote()));
+        var ctaRow = new StackPanel
+        {
+            Orientation = WpfOrientation.Horizontal,
+            HorizontalAlignment = WpfHorizontalAlignment.Center
+        };
+        var canAccessVault = !_isLocked && !MustConcealVault;
+        ctaRow.Children.Add(SharedVaultUiBuilders.MakeProminentNoteButton(
+            "+ New Note",
+            EffectiveTheme,
+            p,
+            () => CreateNewNote(),
+            canAccessVault,
+            "New Note (Ctrl+N)"));
+        ctaRow.Children.Add(SharedVaultUiBuilders.MakeProminentFolderButton(
+            "+ New Folder",
+            p,
+            PromptCreateFolder,
+            canAccessVault,
+            "New Folder (Ctrl+Shift+F)"));
+        s.Children.Add(ctaRow);
         return new Border { Background = BrushOf(p.EditorBackground), Child = s };
     }
 

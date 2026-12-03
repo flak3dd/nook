@@ -108,6 +108,55 @@ internal static class SharedVaultUiBuilders
         }
     };
 
+    public static PastelColor AccentForegroundFor(PastelTheme theme, PastelPalette palette) =>
+        theme.IsDark()
+            ? new PastelColor(palette.WindowBackground.R, palette.WindowBackground.G, palette.WindowBackground.B, 255)
+            : PastelColor.FromHex(0xFFFFFF);
+
+    public static WpfButton MakeProminentNoteButton(
+        string label,
+        PastelTheme theme,
+        PastelPalette palette,
+        Action onClick,
+        bool enabled = true,
+        string? tooltip = null)
+    {
+        var btn = MakeStyledButton(
+            label,
+            palette.Accent,
+            AccentForegroundFor(theme, palette),
+            palette.Accent,
+            onClick,
+            enabled,
+            tooltip ?? "New Note (Ctrl+N)",
+            new Thickness(12, 5, 12, 5));
+        btn.FontSize = 11.5;
+        btn.FontWeight = FontWeights.Bold;
+        return btn;
+    }
+
+    public static WpfButton MakeProminentFolderButton(
+        string label,
+        PastelPalette palette,
+        Action onClick,
+        bool enabled = true,
+        string? tooltip = null)
+    {
+        var btn = MakeStyledButton(
+            label,
+            palette.AccentSoft,
+            palette.Accent,
+            palette.Accent,
+            onClick,
+            enabled,
+            tooltip ?? "New Folder (Ctrl+Shift+F)",
+            new Thickness(11, 5, 11, 5));
+        btn.FontSize = 11.5;
+        btn.FontWeight = FontWeights.SemiBold;
+        btn.BorderThickness = new Thickness(1.25);
+        return btn;
+    }
+
     public static WpfButton MakeStyledButton(
         string label,
         PastelColor bg,

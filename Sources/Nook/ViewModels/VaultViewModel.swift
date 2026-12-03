@@ -711,9 +711,51 @@ public final class VaultViewModel {
         }
         searchQuery = ""
         selectedNoteID = newNote.id
+        narrowShowsDetail = true
         revealedSecretIDs.removeAll()
         scheduleSave()
         onRequestFocusTitle?()
+    }
+
+    /// Creates a new note respecting the active navigation section (keeps the active folder, leaves Trash/Favorites so the note stays visible).
+    public func createNewNoteInCurrentSection() {
+        if isLocked { return }
+        isSettingsPresented = false
+        isSmartImportPresented = false
+        isSecurityHealthPresented = false
+
+        let targetFolder: String?
+        switch navigation {
+        case .folder(let folder):
+            targetFolder = folder
+            isViewingTrash = false
+        case .all:
+            targetFolder = nil
+            isViewingTrash = false
+        case .favorites, .trash:
+            targetFolder = nil
+            navigation = .all
+            isViewingTrash = false
+        }
+        createNewNote(inFolder: targetFolder)
+    }
+
+    /// Creates a named folder by placing a starter note inside it and selecting that folder.
+    @discardableResult
+    public func createFolder(named rawName: String) -> Bool {
+        if isLocked { return false }
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        isSettingsPresented = false
+        isSmartImportPresented = false
+        isSecurityHealthPresented = false
+        isViewingTrash = false
+        navigation = .folder(trimmed)
+        collapsedFolders.remove(trimmed)
+        createNewNote(inFolder: trimmed)
+        showSmartSortBanner("Created folder '\(trimmed)'")
+        return true
     }
 
     public func deleteNote(_ id: UUID) {

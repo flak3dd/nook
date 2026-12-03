@@ -1051,6 +1051,7 @@ internal sealed partial class MainWindow : Window
         var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
 
         if (ctrl && !shift && e.Key == Key.F) { FocusSearchBox(); e.Handled = true; }
+        else if (ctrl && shift && e.Key == Key.F) { PromptCreateFolder(); e.Handled = true; }
         else if (ctrl && !shift && e.Key == Key.N) { _overlay = OverlayMode.None; CreateNewNote(); e.Handled = true; }
         else if (ctrl && shift && e.Key == Key.N) { OpenSmartImport(directoryTab: false); e.Handled = true; }
         else if (ctrl && shift && e.Key == Key.D) { OpenSmartImport(directoryTab: true); e.Handled = true; }
@@ -1134,11 +1135,30 @@ internal sealed partial class MainWindow : Window
         };
         _notes.Insert(0, note);
         if (note.NormalizedFolder is { } f) _collapsedFolders.Remove(f);
+        _isViewingTrash = false;
+        _overlay = OverlayMode.None;
         _searchQuery = string.Empty;
         _selectedNoteId = note.Id;
         _revealedSecretIds.Clear();
         ScheduleSave();
         RebuildAll();
+    }
+
+    private void PromptCreateFolder()
+    {
+        if (_isLocked || MustConcealVault) return;
+        _isPresentingDialog = true;
+        var rawName = WindowsPromptHelper.PromptText(
+            this,
+            "New Folder",
+            "Enter a folder name (creates the folder with a starter note inside it):",
+            string.Empty);
+        _isPresentingDialog = false;
+        var trimmed = rawName?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed)) return;
+        CreateNewNote(trimmed);
+        _smartBanner = $"Created folder '{trimmed}'";
+        RebuildFooter();
     }
 
     // MARK: - Quick Launch Health Probes

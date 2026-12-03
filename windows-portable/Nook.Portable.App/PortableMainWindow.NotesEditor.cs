@@ -62,7 +62,7 @@ internal sealed partial class PortableMainWindow : Window
 
         _editorHost = new Border
         {
-            Child = SelectedNote is { } active ? BuildEditor(active, ReusedSecretIds) : new Border { Background = BrushOf(p.EditorBackground) }
+            Child = SelectedNote is { } active ? BuildEditor(active, ReusedSecretIds) : BuildPortableEmptyEditor()
         };
         Grid.SetColumn(_editorHost, 2);
         g.Children.Add(_editorHost);
@@ -87,6 +87,43 @@ internal sealed partial class PortableMainWindow : Window
             tb.Children.Add(new TextBlock { Text = "🗑 Trash (30d)", FontWeight = FontWeights.SemiBold, FontSize = 11.5, Foreground = BrushOf(p.PrimaryInk), VerticalAlignment = VerticalAlignment.Center });
             DockPanel.SetDock(tb, Dock.Top);
             sideContainer.Children.Add(tb);
+        }
+        else
+        {
+            var createBar = new Grid { Margin = new Thickness(10, 9, 10, 7) };
+            createBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            createBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            createBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var canEdit = !_isLocked && !_needsFirstRunSetup && !_isReadOnly;
+            var addNoteBtn = SharedVaultUiBuilders.MakeProminentNoteButton(
+                "+ New Note",
+                EffectiveTheme,
+                p,
+                () => CreateNewNote(),
+                canEdit,
+                "New Note (Ctrl+N)");
+            addNoteBtn.Margin = new Thickness(0);
+            addNoteBtn.HorizontalAlignment = WpfHorizontalAlignment.Stretch;
+            Grid.SetColumn(addNoteBtn, 0);
+            createBar.Children.Add(addNoteBtn);
+
+            var addFolderBtn = SharedVaultUiBuilders.MakeProminentFolderButton(
+                "+ Folder",
+                p,
+                PromptCreateFolder,
+                canEdit,
+                "New Folder (Ctrl+Shift+F)");
+            addFolderBtn.Margin = new Thickness(0);
+            Grid.SetColumn(addFolderBtn, 2);
+            createBar.Children.Add(addFolderBtn);
+
+            DockPanel.SetDock(createBar, Dock.Top);
+            sideContainer.Children.Add(createBar);
+
+            var createDivider = new Border { Height = 1, Background = BrushOf(p.Border, 0.5) };
+            DockPanel.SetDock(createDivider, Dock.Top);
+            sideContainer.Children.Add(createDivider);
         }
         if (TrashedNotes.Count > 0 || _isViewingTrash)
         {
@@ -126,6 +163,7 @@ internal sealed partial class PortableMainWindow : Window
                 AddMenuItem(fCtx, "Open Terminal Shell with Folder Env", () => LaunchPortableFolderTerminal(folderName));
                 if (!_isReadOnly)
                 {
+                    AddMenuItem(fCtx, $"New Note in '{folderName}'", () => CreateNewNote(folderName));
                     AddMenuItem(fCtx, "Diff Against Local .env…", () => { if (_isReadOnly) return; _diffFolder = folderName; OpenSmartImportTab(SmartImportTab.EnvDiff); });
                     fCtx.Items.Add(new Separator());
                     AddMenuItem(fCtx, "Export Folder as Markdown (.md)…", () => PromptExportFolder(folderName, FolderExportFormat.Markdown));
@@ -163,6 +201,52 @@ internal sealed partial class PortableMainWindow : Window
 
         sideContainer.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = sideStack });
         return sideContainer;
+    }
+
+    private UIElement BuildPortableEmptyEditor()
+    {
+        var p = Palette;
+        var s = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = WpfHorizontalAlignment.Center
+        };
+        var logo = new NookLogoControl(52) { HorizontalAlignment = WpfHorizontalAlignment.Center };
+        logo.Update(p);
+        s.Children.Add(logo);
+        s.Children.Add(new TextBlock
+        {
+            Text = "No note selected",
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = BrushOf(p.PrimaryInk),
+            Margin = new Thickness(0, 10, 0, 10),
+            HorizontalAlignment = WpfHorizontalAlignment.Center
+        });
+        if (!_isReadOnly)
+        {
+            var canEdit = !_isLocked && !_needsFirstRunSetup && !_isReadOnly;
+            var ctaRow = new StackPanel
+            {
+                Orientation = WpfOrientation.Horizontal,
+                HorizontalAlignment = WpfHorizontalAlignment.Center
+            };
+            ctaRow.Children.Add(SharedVaultUiBuilders.MakeProminentNoteButton(
+                "+ New Note",
+                EffectiveTheme,
+                p,
+                () => CreateNewNote(),
+                canEdit,
+                "New Note (Ctrl+N)"));
+            ctaRow.Children.Add(SharedVaultUiBuilders.MakeProminentFolderButton(
+                "+ New Folder",
+                p,
+                PromptCreateFolder,
+                canEdit,
+                "New Folder (Ctrl+Shift+F)"));
+            s.Children.Add(ctaRow);
+        }
+        return new Border { Background = BrushOf(p.EditorBackground), Child = s };
     }
 
     private Border BuildNoteCard(NoteItem n, HashSet<Guid> reused)

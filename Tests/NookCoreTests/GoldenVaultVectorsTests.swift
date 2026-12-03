@@ -95,8 +95,11 @@ struct GoldenVaultVectorsTests {
         _ = try first.loadOrInitialize()
         let secondKeys = InMemoryMasterKeyStore()
         let second = VaultStore(vaultURL: url, keyStore: secondKeys)
-        #expect(throws: VaultStoreError.missingMasterKey) {
+        #expect {
             _ = try second.loadOrInitialize()
+        } throws: { error in
+            if case VaultStoreError.missingMasterKey = error { return true }
+            return false
         }
         #expect(secondKeys.hasStoredKey == false)
         #expect(FileManager.default.fileExists(atPath: url.path))

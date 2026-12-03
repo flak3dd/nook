@@ -832,7 +832,7 @@ public final class VaultStore: @unchecked Sendable {
 
         let displacedName = vaultURL.lastPathComponent + ".revision-" + id
         do {
-            _ = try fm.replaceItemAt(vaultURL, withItemAt: pendingURL, backupItemName: displacedName, options: [])
+            _ = try fm.replaceItemAt(vaultURL, withItemAt: pendingURL, backupItemName: displacedName, options: [.withoutDeletingBackupItem])
         } catch {
             throw VaultStoreError.syncConflict(
                 "Vault replacement failed. Preserve the primary and pending ciphertext '\(pendingURL.path)'. (\(error.localizedDescription))"

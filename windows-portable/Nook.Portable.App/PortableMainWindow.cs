@@ -1323,6 +1323,7 @@ internal sealed partial class PortableMainWindow : Window
         var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
 
         if (ctrl && !shift && e.Key == Key.F) { _searchBox?.Focus(); e.Handled = true; }
+        else if (ctrl && shift && e.Key == Key.F) { PromptCreateFolder(); e.Handled = true; }
         else if (ctrl && !shift && e.Key == Key.N) { CreateNewNote(); e.Handled = true; }
         else if (ctrl && shift && e.Key == Key.N) { OpenSmartImport(directoryTab: false); e.Handled = true; }
         else if (ctrl && shift && e.Key == Key.D) { OpenSmartImport(directoryTab: true); e.Handled = true; }
@@ -1344,13 +1345,33 @@ internal sealed partial class PortableMainWindow : Window
 
     private void CreateNewNote(string? folder = null)
     {
-        if (_isReadOnly) return;
+        if (_isLocked || _needsFirstRunSetup || _isReadOnly) return;
         var n = new NoteItem { Title = "New Note", Folder = folder, Mode = NoteMode.Basic, Category = NoteCategory.Note };
         _notes.Insert(0, n);
+        if (n.NormalizedFolder is { } f) _collapsedFolders.Remove(f);
+        _isViewingTrash = false;
+        _searchQuery = string.Empty;
         _selectedNoteId = n.Id;
         _overlay = OverlayMode.None;
         ScheduleSave();
         RebuildAll();
+    }
+
+    private void PromptCreateFolder()
+    {
+        if (_isLocked || _needsFirstRunSetup || _isReadOnly) return;
+        _isPresentingDialog = true;
+        var rawName = WindowsPromptHelper.PromptText(
+            this,
+            "New Folder",
+            "Enter a folder name (creates the folder with a starter note inside it):",
+            string.Empty);
+        _isPresentingDialog = false;
+        var trimmed = rawName?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed)) return;
+        CreateNewNote(trimmed);
+        _smartBanner = $"Created folder '{trimmed}'";
+        RebuildFooter();
     }
 
     private void CopySecretEntry(SecretEntry entry)

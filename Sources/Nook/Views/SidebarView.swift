@@ -9,6 +9,8 @@ struct SidebarView: View {
     @Namespace private var selectionNamespace
     @State private var renamingFolder: String?
     @State private var renameDraft: String = ""
+    @State private var isCreatingFolder = false
+    @State private var isCreatingFolderEmpty = false
 
     private var palette: PastelPalette {
         viewModel.palette
@@ -75,6 +77,46 @@ struct SidebarView: View {
                 .padding(.vertical, 7)
                 .background(Color(pastel: palette.headerBackground).opacity(0.85))
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                Divider().overlay(Color(pastel: palette.border).opacity(0.5))
+            } else {
+                HStack(spacing: 6) {
+                    NookProminentNoteButton(
+                        title: "New Note",
+                        shortcutHint: nil,
+                        palette: palette,
+                        fullWidth: true,
+                        minHeight: 33
+                    ) {
+                        viewModel.createNewNoteInCurrentSection()
+                    }
+                    .disabled(viewModel.isLocked)
+
+                    NookProminentFolderButton(
+                        title: "Folder",
+                        shortcutHint: nil,
+                        palette: palette,
+                        fullWidth: false,
+                        minHeight: 33
+                    ) {
+                        isCreatingFolder = true
+                    }
+                    .disabled(viewModel.isLocked)
+                    .popover(isPresented: $isCreatingFolder, arrowEdge: .bottom) {
+                        NewFolderPopoverView(
+                            palette: palette,
+                            existingFolders: viewModel.allFolderNames,
+                            onCreate: { name in
+                                viewModel.createFolder(named: name)
+                                isCreatingFolder = false
+                            },
+                            onCancel: {
+                                isCreatingFolder = false
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
                 Divider().overlay(Color(pastel: palette.border).opacity(0.5))
             }
 
@@ -219,22 +261,50 @@ struct SidebarView: View {
     }
 
     private var emptySearchView: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             Image(systemName: "sparkles")
                 .font(.system(size: 18))
                 .foregroundStyle(Color(pastel: palette.secondaryInk).opacity(0.65))
             Text("No matching notes")
-                .font(.system(size: 12, weight: .medium))
+                .font(.nook(size: 12.5, weight: .semibold))
                 .foregroundStyle(Color(pastel: palette.secondaryInk))
-            Button("Create Note") {
-                viewModel.createNewNote()
+            VStack(spacing: 6) {
+                NookProminentNoteButton(
+                    title: "New Note",
+                    shortcutHint: nil,
+                    palette: palette,
+                    fullWidth: true,
+                    minHeight: 32
+                ) {
+                    viewModel.createNewNoteInCurrentSection()
+                }
+                .disabled(viewModel.isLocked)
+
+                NookProminentFolderButton(
+                    title: "New Folder",
+                    shortcutHint: nil,
+                    palette: palette,
+                    fullWidth: true,
+                    minHeight: 32
+                ) {
+                    isCreatingFolderEmpty = true
+                }
+                .disabled(viewModel.isLocked)
+                .popover(isPresented: $isCreatingFolderEmpty, arrowEdge: .bottom) {
+                    NewFolderPopoverView(
+                        palette: palette,
+                        existingFolders: viewModel.allFolderNames,
+                        onCreate: { name in
+                            viewModel.createFolder(named: name)
+                            isCreatingFolderEmpty = false
+                        },
+                        onCancel: {
+                            isCreatingFolderEmpty = false
+                        }
+                    )
+                }
             }
-            .buttonStyle(.nookTactile)
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(Color(pastel: palette.accent))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color(pastel: palette.accentSoft), in: Capsule())
+            .frame(maxWidth: 168)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
@@ -305,6 +375,17 @@ private struct FolderHeaderRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.nookCard)
+
+            Button(action: onNewNoteInFolder) {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color.nookOnAccent(for: palette))
+                    .frame(width: 20, height: 20)
+                    .background(Color(pastel: palette.accent), in: Circle())
+            }
+            .buttonStyle(.nookTactile)
+            .accessibilityLabel("New note in \(name)")
+            .help("New note in '\(name)'")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)

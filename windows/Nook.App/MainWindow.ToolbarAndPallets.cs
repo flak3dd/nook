@@ -190,7 +190,27 @@ internal sealed partial class MainWindow : Window
         // Right: Action Buttons
         var actions = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var canAccessVault = !_isLocked && !MustConcealVault;
-        actions.Children.Add(MakeActionButton("+ Note", p.AccentSoft, p.Accent, () => { _overlay = OverlayMode.None; CreateNewNote(); }, canAccessVault));
+        actions.Children.Add(SharedVaultUiBuilders.MakeProminentNoteButton(
+            "+ New Note",
+            EffectiveTheme,
+            p,
+            () => { _overlay = OverlayMode.None; CreateNewNote(); },
+            canAccessVault,
+            "New Note (Ctrl+N)"));
+        actions.Children.Add(SharedVaultUiBuilders.MakeProminentFolderButton(
+            "+ Folder",
+            p,
+            PromptCreateFolder,
+            canAccessVault,
+            "New Folder (Ctrl+Shift+F)"));
+        actions.Children.Add(new Border
+        {
+            Width = 1,
+            Height = 20,
+            Background = BrushOf(p.Border, 0.7),
+            Margin = new Thickness(5, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
         actions.Children.Add(MakeActionButton("✨", _overlay == OverlayMode.SmartImport && !_smartImportDirTab ? p.AccentSoft : p.IdleCard, p.Accent, () => OpenSmartImport(directoryTab: false), canAccessVault, "Smart Credential Import (Ctrl+Shift+N)"));
         actions.Children.Add(MakeActionButton("📂", _overlay == OverlayMode.SmartImport && _smartImportDirTab ? p.AccentSoft : p.IdleCard, p.Accent, () => OpenSmartImport(directoryTab: true), canAccessVault, "Scan Directory for Keys, APIs & .env Configs (Ctrl+Shift+D)"));
         actions.Children.Add(MakeActionButton("🛡", _overlay == OverlayMode.SecurityHealth ? p.AccentSoft : p.IdleCard, p.Accent, () =>

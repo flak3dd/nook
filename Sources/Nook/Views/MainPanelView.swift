@@ -17,6 +17,8 @@ struct MainPanelView: View {
     @State private var isRenamingPallet = false
     @State private var renamePalletDraft = ""
     @State private var navigationRevealed = false
+    @State private var isCreatingFolder = false
+    @State private var isCreatingFolderEmpty = false
 
     private enum ActiveSurface: Equatable {
         case locked, settings, smartImport, securityHealth, workspace
@@ -333,26 +335,45 @@ struct MainPanelView: View {
 
             // Action Buttons
             HStack(spacing: 6) {
-                Button {
-                    viewModel.isSettingsPresented = false
-                    viewModel.isSmartImportPresented = false
-                    viewModel.createNewNote()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("Note")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                    .foregroundStyle(Color(pastel: palette.accent))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Color(pastel: palette.accentSoft), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                NookProminentNoteButton(
+                    title: "New Note",
+                    shortcutHint: nil,
+                    palette: palette,
+                    fullWidth: false,
+                    minHeight: 32
+                ) {
+                    viewModel.createNewNoteInCurrentSection()
                 }
-                .buttonStyle(.nookTactile)
                 .disabled(viewModel.isLocked)
-                .accessibilityLabel("New note")
-                .help("New note (⌘N)")
+
+                NookProminentFolderButton(
+                    title: "Folder",
+                    shortcutHint: nil,
+                    palette: palette,
+                    fullWidth: false,
+                    minHeight: 32
+                ) {
+                    isCreatingFolder = true
+                }
+                .disabled(viewModel.isLocked)
+                .popover(isPresented: $isCreatingFolder, arrowEdge: .bottom) {
+                    NewFolderPopoverView(
+                        palette: palette,
+                        existingFolders: viewModel.allFolderNames,
+                        onCreate: { name in
+                            viewModel.createFolder(named: name)
+                            isCreatingFolder = false
+                        },
+                        onCancel: {
+                            isCreatingFolder = false
+                        }
+                    )
+                }
+
+                Rectangle()
+                    .fill(Color(pastel: palette.border).opacity(0.65))
+                    .frame(width: 1, height: 20)
+                    .padding(.horizontal, 2)
 
                 Button {
                     viewModel.openSmartImport(mode: .paste)
@@ -571,7 +592,7 @@ struct MainPanelView: View {
                     HStack(spacing: 0) {
                         if layout == .threeColumn || (layout == .listAndDetail && navigationRevealed) {
                             VaultNavigationRail(viewModel: viewModel)
-                                .frame(width: 168)
+                                .frame(width: 188)
                             Divider().overlay(Color(pastel: palette.border).opacity(0.6))
                         }
                         if layout != .singlePane || !viewModel.narrowShowsDetail {
@@ -608,20 +629,53 @@ struct MainPanelView: View {
     }
 
     private var emptyEditorState: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             NookLogoView(palette: palette, size: 52)
-            Text("No note selected")
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color(pastel: palette.primaryInk))
-            Button("Create a Pastel Note") {
-                viewModel.createNewNote()
+            VStack(spacing: 4) {
+                Text("No note selected")
+                    .font(.nook(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color(pastel: palette.primaryInk))
+                Text("Create a note or start a new folder to organize your secrets.")
+                    .font(.nook(size: 12))
+                    .foregroundStyle(Color(pastel: palette.secondaryInk))
             }
-            .buttonStyle(.nookTactile)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color(pastel: palette.accent))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color(pastel: palette.accentSoft), in: Capsule())
+            HStack(spacing: 10) {
+                NookProminentNoteButton(
+                    title: "New Note",
+                    shortcutHint: "⌘N",
+                    palette: palette,
+                    fullWidth: false,
+                    minHeight: 36
+                ) {
+                    viewModel.createNewNoteInCurrentSection()
+                }
+                .disabled(viewModel.isLocked)
+
+                NookProminentFolderButton(
+                    title: "New Folder",
+                    shortcutHint: "⌘⇧F",
+                    palette: palette,
+                    fullWidth: false,
+                    minHeight: 36
+                ) {
+                    isCreatingFolderEmpty = true
+                }
+                .disabled(viewModel.isLocked)
+                .popover(isPresented: $isCreatingFolderEmpty, arrowEdge: .bottom) {
+                    NewFolderPopoverView(
+                        palette: palette,
+                        existingFolders: viewModel.allFolderNames,
+                        onCreate: { name in
+                            viewModel.createFolder(named: name)
+                            isCreatingFolderEmpty = false
+                        },
+                        onCancel: {
+                            isCreatingFolderEmpty = false
+                        }
+                    )
+                }
+            }
+            .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(pastel: palette.editorBackground))
@@ -694,7 +748,7 @@ struct MainPanelView: View {
                     .id(footerBannerID)
                     .transition(bannerTransition)
                 } else {
-                    Text("⏎ Quick-Paste  ·  ⌘1–9 Launch  ·  ⌘⇧T Copy 2FA  ·  ⌘⇧N Import  ·  Esc Hide")
+                    Text("⌘N Note  ·  ⌘⇧F Folder  ·  ⏎ Quick-Paste  ·  ⌘1–9 Launch  ·  Esc Hide")
                         .font(.system(size: 11))
                         .foregroundStyle(Color(pastel: palette.secondaryInk))
                         .id(footerBannerID)
@@ -735,11 +789,15 @@ struct MainPanelView: View {
             Button("") { isSearchFocused = true }
                 .keyboardShortcut("f", modifiers: .command)
             Button("") {
-                viewModel.isSettingsPresented = false
-                viewModel.isSmartImportPresented = false
-                viewModel.createNewNote()
+                viewModel.createNewNoteInCurrentSection()
             }
             .keyboardShortcut("n", modifiers: .command)
+            Button("") {
+                if !viewModel.isLocked {
+                    isCreatingFolder = true
+                }
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
             Button("") {
                 viewModel.openSmartImport(mode: .paste)
             }

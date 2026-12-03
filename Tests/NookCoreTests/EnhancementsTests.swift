@@ -851,10 +851,9 @@ struct EnhancementsTests {
         #expect(quarantinesAfter.count == 1)
 
         // Explicit session key wipe blocks subsequent use
-        recovered.session.wipe()
-        #expect(throws: VaultStoreError.self) {
-            _ = try store.decryptRaw(compressed, session: recovered.session)
-        }
         session.wipe()
+        #expect(throws: VaultStoreError.self) {
+            _ = try store.decryptRaw(compressed, session: session)
+        }
     }
 }
