@@ -247,6 +247,21 @@ private enum NookCLI {
         case "scan":
             return runScanCommand(args: Array(args.dropFirst()), customVaultURL: customVaultURL, keyfileData: keyfileData)
 
+        case "inject":
+            return runInjectCommand(args: Array(args.dropFirst()), customVaultURL: customVaultURL, keyfileData: keyfileData, jsonOut: jsonOut)
+
+        case "guard":
+            return runGuardCommand(args: Array(args.dropFirst()), jsonOut: jsonOut)
+
+        case "mcp":
+            return runMcpCommand(args: Array(args.dropFirst()), customVaultURL: customVaultURL, keyfileData: keyfileData)
+
+        case "proxy":
+            return runProxyCommand(args: Array(args.dropFirst()), customVaultURL: customVaultURL, keyfileData: keyfileData, jsonOut: jsonOut)
+
+        case "cloud":
+            return runCloudCommand(args: Array(args.dropFirst()), customVaultURL: customVaultURL, keyfileData: keyfileData, jsonOut: jsonOut)
+
         default:
             fputs("error: unknown command '\(subcommand)'\n\n", stderr)
             printUsage()
@@ -793,10 +808,468 @@ private enum NookCLI {
         }
     }
 
+    private static func runInjectCommand(args: [String], customVaultURL: URL?, keyfileData: Data?, jsonOut: Bool) -> Int32 {
+        var inputPath: String?
+        var outputPath: String?
+        var allowFolders: Set<String>?
+        var allowMissing = false
+        var dryRun = false
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "-i", "--in", "--input":
+                guard i + 1 < args.count else { fputs("error: --in requires a path or '-'\n", stderr); return 2 }
+                inputPath = args[i + 1]; i += 2
+            case "-o", "--out", "--output":
+                guard i + 1 < args.count else { fputs("error: --out requires a path\n", stderr); return 2 }
+                outputPath = (args[i + 1] as NSString).expandingTildeInPath; i += 2
+            case "--allow-folders":
+                guard i + 1 < args.count else { fputs("error: --allow-folders requires comma-separated folder names\n", stderr); return 2 }
+                allowFolders = Set(args[i + 1].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                i += 2
+            case "--allow-missing":
+                allowMissing = true; i += 1
+            case "--dry-run":
+                dryRun = true; i += 1
+            default:
+                if inputPath == nil {
+                    inputPath = args[i]; i += 1
+                } else {
+                    fputs("error: unexpected argument '\(args[i])'\n", stderr); return 2
+                }
+            }
+        }
+
+        let templateText: String
+        if let inputPath, inputPath != "-" {
+            let expanded = (inputPath as NSString).expandingTildeInPath
+            guard let text = try? String(contentsOfFile: expanded, encoding: .utf8) else {
+                fputs("error: could not read template at '\(expanded)'\n", stderr)
+                return 1
+            }
+            templateText = text
+        } else {
+            let stdinData = FileHandle.standardInput.readDataToEndOfFile()
+            guard let text = String(data: stdinData, encoding: .utf8) else {
+                fputs("error: stdin is not valid UTF-8\n", stderr)
+                return 1
+            }
+            templateText = text
+        }
+
+        let store = makeStore(customVaultURL: customVaultURL)
+        guard let document = unlockVault(store: store, keyfileData: keyfileData, reason: "Resolve Nook template references") else {
+            return 1
+        }
+
+        do {
+            let result = try TemplateInjectionEngine.render(
+                template: templateText,
+                document: document,
+                allowedFolders: allowFolders,
+                allowMissing: allowMissing,
+                dryRun: dryRun
+            )
+            if dryRun {
+                if jsonOut {
+                    let payload: [String: Any] = [
+                        "complete": result.isComplete,
+                        "resolved": result.resolvedReferences.map { [
+                            "uri": "nook://\($0.reference.rawURI)",
+                            "folder": $0.matchedFolder ?? "",
+                            "note": $0.matchedNoteTitle,
+                            "field": $0.matchedFieldLabel,
+                            "is2FA": $0.isTOTP
+                        ] },
+                        "missing": result.missingReferences.map { "nook://\($0.rawURI)" }
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+                       let str = String(data: data, encoding: .utf8) {
+                        print(str)
+                    }
+                } else {
+                    print("Nook Inject Dry-Run (no secret values emitted):")
+                    print("  Resolved: \(result.resolvedReferences.count)  |  Missing: \(result.missingReferences.count)")
+                    for r in result.resolvedReferences {
+                        print("  [OK]      nook://\(r.reference.rawURI) -> \(r.matchedFolder ?? "(unfiled)") / \(r.matchedNoteTitle) · \(r.matchedFieldLabel)\(r.isTOTP ? " (2FA)" : "")")
+                    }
+                    for m in result.missingReferences {
+                        print("  [MISSING] nook://\(m.rawURI)")
+                    }
+                }
+                return result.isComplete ? 0 : 2
+            }
+
+            let rendered = result.renderedText ?? ""
+            if let outputPath {
+                try Data(rendered.utf8).write(to: URL(fileURLWithPath: outputPath), options: [.atomic])
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: outputPath)
+                fputs("Wrote rendered output to \(outputPath) (0600, \(result.resolvedReferences.count) references resolved)\n", stderr)
+            } else {
+                FileHandle.standardOutput.write(Data(rendered.utf8))
+            }
+            return 0
+        } catch {
+            fputs("error: \(error.localizedDescription)\n", stderr)
+            return 2
+        }
+    }
+
+    private static func runGuardCommand(args: [String], jsonOut: Bool) -> Int32 {
+        var staged = false
+        var installHook = false
+        var force = false
+        var targetPath: String?
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--staged": staged = true; i += 1
+            case "--install-hook": installHook = true; i += 1
+            case "--force": force = true; i += 1
+            default:
+                if targetPath == nil {
+                    targetPath = (args[i] as NSString).expandingTildeInPath; i += 1
+                } else {
+                    fputs("error: unexpected argument '\(args[i])'\n", stderr); return 2
+                }
+            }
+        }
+
+        let targetURL = URL(fileURLWithPath: targetPath ?? FileManager.default.currentDirectoryPath)
+
+        if installHook {
+            do {
+                let cliPath = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
+                let hookURL = try RepoSecretGuard.installPreCommitHook(in: targetURL, cliPath: cliPath, force: force)
+                print("Installed Nook pre-commit secret guard at \(hookURL.path)")
+                return 0
+            } catch {
+                fputs("error: \(error.localizedDescription)\n", stderr)
+                return 1
+            }
+        }
+
+        let report: SecretGuardReport
+        if staged {
+            do {
+                report = try RepoSecretGuard.scanStagedGitFiles(in: targetURL)
+            } catch {
+                fputs("error: \(error.localizedDescription)\n", stderr)
+                return 1
+            }
+        } else {
+            report = RepoSecretGuard.scanDirectory(targetURL)
+        }
+
+        if jsonOut {
+            if let data = try? JSONEncoder().encode(report), let str = String(data: data, encoding: .utf8) {
+                print(str)
+            }
+        } else if report.passed {
+            print("Nook Guard: clean (\(report.scannedFileCount) file(s) scanned, 0 secret leaks detected).")
+        } else {
+            fputs("Nook Guard BLOCKED: \(report.findings.count) potential secret leak(s) across \(report.scannedFileCount) file(s):\n", stderr)
+            for f in report.findings {
+                fputs("  [\(f.ruleName)] \(f.filePath):\(f.lineNumber) -> \(f.redactedPreview)  (move to Nook: {{ nook://\(f.suggestedFolder)/\(f.suggestedKey) }})\n", stderr)
+            }
+        }
+
+        return report.passed ? 0 : 2
+    }
+
+    private static func runMcpCommand(args: [String], customVaultURL: URL?, keyfileData: Data?) -> Int32 {
+        var allowFolders: Set<String>?
+        var printConfigOnly = false
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--allow-folders":
+                guard i + 1 < args.count else { fputs("error: --allow-folders requires comma-separated folder names\n", stderr); return 2 }
+                allowFolders = Set(args[i + 1].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                i += 2
+            case "--print-config":
+                printConfigOnly = true; i += 1
+            default:
+                fputs("error: unexpected argument '\(args[i])'\n", stderr); return 2
+            }
+        }
+
+        if printConfigOnly {
+            let cliPath = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
+            print(BlindMcpServer.buildClientConfigJson(
+                cliPath: cliPath,
+                allowedFolders: allowFolders.map { Array($0).sorted() } ?? [],
+                vaultPath: customVaultURL?.path
+            ))
+            return 0
+        }
+
+        let store = makeStore(customVaultURL: customVaultURL)
+        guard let document = unlockVault(store: store, keyfileData: keyfileData, reason: "Start Nook schema-only blind MCP server") else {
+            return 1
+        }
+
+        let settings = SettingsStore().load()
+        let effectiveScope: Set<String>? = {
+            if let allowFolders, !allowFolders.isEmpty { return allowFolders }
+            if !settings.integrations.allowedMcpFolders.isEmpty {
+                return Set(settings.integrations.allowedMcpFolders)
+            }
+            return nil
+        }()
+
+        let options = BlindMcpOptions(
+            allowedFolders: effectiveScope,
+            proxyActive: settings.integrations.allowCredentialProxy,
+            pinnedProxyHosts: settings.integrations.pinnedProxyHosts,
+            cloudTargets: settings.integrations.cloudTargets
+        )
+
+        fputs("nook-blind-mcp \(AppSettings.appVersion) ready on stdio (schema-only; zero secret values exposed)\n", stderr)
+        fflush(stderr)
+
+        while let line = readLine(strippingNewline: true) {
+            if let response = BlindMcpServer.handleJsonRpcLine(line, document: document, options: options) {
+                print(response)
+                fflush(stdout)
+            }
+        }
+        return 0
+    }
+
+    private static func runProxyCommand(args: [String], customVaultURL: URL?, keyfileData: Data?, jsonOut: Bool) -> Int32 {
+        var allowedHosts = Set<String>()
+        var allowedFolders: Set<String>?
+        var port: UInt16 = 0
+        var ttlSeconds = 900
+        var allowLocalhostHTTP = false
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--allow-host", "--pin-host":
+                guard i + 1 < args.count else { fputs("error: --allow-host requires a hostname\n", stderr); return 2 }
+                for h in args[i + 1].split(separator: ",") {
+                    let clean = String(h).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !clean.isEmpty { allowedHosts.insert(clean) }
+                }
+                i += 2
+            case "--allow-folders", "--allow-folder":
+                guard i + 1 < args.count else { fputs("error: --allow-folders requires folder name(s)\n", stderr); return 2 }
+                let parts = args[i + 1].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if allowedFolders == nil { allowedFolders = Set(parts) } else { allowedFolders?.formUnion(parts) }
+                i += 2
+            case "--port":
+                guard i + 1 < args.count, let parsed = UInt16(args[i + 1]) else { fputs("error: --port requires a valid TCP port\n", stderr); return 2 }
+                port = parsed; i += 2
+            case "--ttl":
+                guard i + 1 < args.count, let parsed = Int(args[i + 1]), parsed > 0, parsed <= 86400 else {
+                    fputs("error: --ttl requires seconds between 1 and 86400\n", stderr); return 2
+                }
+                ttlSeconds = parsed; i += 2
+            case "--allow-localhost-http":
+                allowLocalhostHTTP = true; i += 1
+            default:
+                fputs("error: unexpected argument '\(args[i])'\n", stderr); return 2
+            }
+        }
+
+        let settings = SettingsStore().load()
+        if allowedHosts.isEmpty {
+            allowedHosts = Set(settings.integrations.pinnedProxyHosts.map { $0.lowercased() })
+        }
+        guard !allowedHosts.isEmpty else {
+            fputs("error: at least one destination host must be pinned via --allow-host <domain> (e.g. --allow-host api.stripe.com)\n", stderr)
+            return 2
+        }
+
+        let store = makeStore(customVaultURL: customVaultURL)
+        guard let document = unlockVault(store: store, keyfileData: keyfileData, reason: "Start Nook host-pinned blind credential proxy") else {
+            return 1
+        }
+
+        let token = CredentialProxyPolicy.generateSessionToken()
+        let expiresAt = Date().addingTimeInterval(TimeInterval(ttlSeconds))
+        let policy = CredentialProxyPolicy(
+            sessionToken: token,
+            allowedHosts: allowedHosts,
+            allowedFolders: allowedFolders,
+            allowLocalhostHTTP: allowLocalhostHTTP,
+            expiresAt: expiresAt
+        )
+        let server = LoopbackCredentialProxyServer(document: document, policy: policy)
+        do {
+            let boundPort = try server.start(preferredPort: port)
+            let url = "http://127.0.0.1:\(boundPort)/proxy"
+            if jsonOut {
+                let info: [String: Any] = [
+                    "proxyUrl": url,
+                    "sessionToken": token,
+                    "pinnedHosts": Array(allowedHosts).sorted(),
+                    "allowedFolders": allowedFolders.map { Array($0).sorted() } ?? [],
+                    "ttlSeconds": ttlSeconds
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys]),
+                   let str = String(data: data, encoding: .utf8) {
+                    print(str)
+                    fflush(stdout)
+                }
+            } else {
+                fputs("Nook Host-Pinned Blind Proxy listening on \(url)\n", stderr)
+                fputs("NOOK_PROXY_URL=\(url)\n", stderr)
+                fputs("NOOK_PROXY_TOKEN=\(token)\n", stderr)
+                fputs("Pinned hosts: \(Array(allowedHosts).sorted().joined(separator: ", "))  |  Lease TTL: \(ttlSeconds)s\n", stderr)
+                fflush(stderr)
+            }
+            Thread.sleep(forTimeInterval: TimeInterval(ttlSeconds))
+            server.stop()
+            fputs("Nook proxy lease expired and stopped.\n", stderr)
+            return 0
+        } catch {
+            fputs("error: failed to bind loopback proxy: \(error.localizedDescription)\n", stderr)
+            return 1
+        }
+    }
+
+    private static func runCloudCommand(args: [String], customVaultURL: URL?, keyfileData: Data?, jsonOut: Bool) -> Int32 {
+        guard args.count >= 3 else {
+            fputs("usage: nook cloud <diff|push> <cloudflare|github|railway> <folder> --target <project-or-repo> [--env <env>] [--stage <dev|staging|prod>] [--name <label>] [--offline] [--apply] [--confirm-prod <name>]\n", stderr)
+            return 2
+        }
+
+        let action = args[0].lowercased()
+        guard action == "diff" || action == "push" else {
+            fputs("error: cloud action must be 'diff' or 'push'\n", stderr)
+            return 2
+        }
+        guard let provider = CloudProviderKind(rawValue: args[1].lowercased()) else {
+            fputs("error: provider must be cloudflare, github, or railway\n", stderr)
+            return 2
+        }
+        let folder = args[2]
+
+        var projectOrRepo = ""
+        var environment: String?
+        var stage = "staging"
+        var targetName: String?
+        var offline = false
+        var apply = false
+        var confirmProd: String?
+
+        var i = 3
+        while i < args.count {
+            switch args[i] {
+            case "--target", "--repo", "--worker", "--service":
+                guard i + 1 < args.count else { fputs("error: \(args[i]) requires a value\n", stderr); return 2 }
+                projectOrRepo = args[i + 1]; i += 2
+            case "--env", "--environment":
+                guard i + 1 < args.count else { fputs("error: \(args[i]) requires a value\n", stderr); return 2 }
+                environment = args[i + 1]; i += 2
+            case "--stage":
+                guard i + 1 < args.count else { fputs("error: --stage requires a value\n", stderr); return 2 }
+                stage = args[i + 1]; i += 2
+            case "--name":
+                guard i + 1 < args.count else { fputs("error: --name requires a value\n", stderr); return 2 }
+                targetName = args[i + 1]; i += 2
+            case "--offline":
+                offline = true; i += 1
+            case "--apply":
+                apply = true; i += 1
+            case "--confirm-prod":
+                guard i + 1 < args.count else { fputs("error: --confirm-prod requires the target name\n", stderr); return 2 }
+                confirmProd = args[i + 1]; i += 2
+            default:
+                fputs("error: unexpected argument '\(args[i])'\n", stderr); return 2
+            }
+        }
+
+        if provider == .github && projectOrRepo.isEmpty {
+            fputs("error: GitHub Actions bridge requires --target <owner/repo>\n", stderr)
+            return 2
+        }
+
+        let resolvedName = targetName ?? "\(provider.rawValue)-\(folder)-\(stage)"
+        let settingsStore = SettingsStore()
+        var settings = settingsStore.load()
+        var target = settings.integrations.cloudTargets.first {
+            $0.name.caseInsensitiveCompare(resolvedName) == .orderedSame ||
+            ($0.provider == provider && $0.folder.caseInsensitiveCompare(folder) == .orderedSame && $0.projectOrRepo.caseInsensitiveCompare(projectOrRepo) == .orderedSame && ($0.environment ?? "") == (environment ?? ""))
+        } ?? CloudBridgeTarget(
+            name: resolvedName,
+            provider: provider,
+            folder: folder,
+            stage: stage,
+            projectOrRepo: projectOrRepo,
+            environment: environment
+        )
+        target.stage = stage
+        if !projectOrRepo.isEmpty { target.projectOrRepo = projectOrRepo }
+        if environment != nil { target.environment = environment }
+
+        let store = makeStore(customVaultURL: customVaultURL)
+        guard let document = unlockVault(store: store, keyfileData: keyfileData, reason: "Run Nook cloud bridge \(action) for '\(folder)'") else {
+            return 1
+        }
+
+        var remoteKeys: [CloudRemoteKeyMetadata]?
+        if !offline {
+            do {
+                remoteKeys = try CloudSecretBridge.fetchRemoteKeyMetadata(for: target)
+            } catch {
+                fputs("note: could not query live remote metadata (\(error.localizedDescription)); falling back to local SHA-256 fingerprints.\n", stderr)
+            }
+        }
+
+        let plan = CloudSecretBridge.computeDiffPlan(target: target, document: document, remoteKeys: remoteKeys)
+
+        if action == "diff" || !apply {
+            if jsonOut, let data = try? JSONEncoder().encode(plan), let str = String(data: data, encoding: .utf8) {
+                print(str)
+            } else {
+                print("Nook Cloud Bridge \(action == "push" ? "Dry-Run Preview" : "Diff"): \(target.provider.displayName) · \(target.name)")
+                print("Folder: \(target.folder)  |  Stage: \(target.stage)\(target.environment.map { " (\($0))" } ?? "")  |  \(plan.summaryText)")
+                for item in plan.items {
+                    print("  [\(item.status.rawValue.uppercased())] \(item.key) — \(item.detail)")
+                }
+                if action == "push" {
+                    if plan.requiresProdConfirmation {
+                        print("\nProduction stage safeguard: pass --apply --confirm-prod \"\(target.name)\" to push.")
+                    } else {
+                        print("\nDry-run only. Pass --apply to push these secrets via stdin.")
+                    }
+                }
+            }
+            return 0
+        }
+
+        do {
+            let result = try CloudSecretBridge.pushSecrets(
+                target: target,
+                document: document,
+                apply: apply,
+                confirmProdToken: confirmProd
+            )
+            if let idx = settings.integrations.cloudTargets.firstIndex(where: { $0.id == result.updatedTarget.id }) {
+                settings.integrations.cloudTargets[idx] = result.updatedTarget
+            } else {
+                settings.integrations.cloudTargets.append(result.updatedTarget)
+            }
+            settingsStore.save(settings)
+            print(result.outputMessage)
+            return 0
+        } catch {
+            fputs("error: \(error.localizedDescription)\n", stderr)
+            return 2
+        }
+    }
+
     private static func printUsage() {
         print(
             """
-            nook \(AppSettings.appVersion) — Zero-disk secret runner for Nook Vault
+            nook \(AppSettings.appVersion) — Zero-disk secret runner & local credential broker for Nook Vault
 
             USAGE:
               nook folders
@@ -804,6 +1277,11 @@ private enum NookCLI {
               nook print-env <folder-or-note> [--json]
               nook get <folder-or-note> <label>
               nook totp <folder-or-note> [label]
+              nook inject -i <template-file|-> [-o <out>] [--allow-folders a,b] [--dry-run] [--allow-missing]
+              nook guard [--staged | <path>] [--install-hook [--force]] [--json]
+              nook mcp [--allow-folders a,b] [--print-config]
+              nook proxy --allow-host <domain> [--allow-folders a,b] [--port <port>] [--ttl <sec>] [--json]
+              nook cloud <diff|push> <cloudflare|github|railway> <folder> --target <project-or-repo> [--env <env>] [--stage <stage>] [--apply] [--confirm-prod <name>]
               nook export-note <note-title> [--format md|txt] [--out <path>] [--redact]
               nook export-folder <folder> [--format md|txt|env] [--out <path>] [--redact]
               nook import-vault <export-file> [--folder <name>]
@@ -815,12 +1293,12 @@ private enum NookCLI {
               nook scan <directory> [--folder <name>] [--include-examples] [--no-code] [--dry-run]
 
             EXAMPLES:
-              nook folders
-              nook env wealthclaw -- social-ops health
-              nook get wealthclaw MASTODON_TOKEN
-              nook export-note "Production API Keys" --format md --out api-keys.md --redact
-              nook doctor --json
-              nook scan ~/projects/myapp --folder myapp --dry-run
+              nook inject -i config.tmpl.yaml --dry-run
+              nook guard --staged
+              nook mcp --allow-folders staging --print-config
+              nook proxy --allow-host api.stripe.com --allow-folders payments --ttl 900
+              nook cloud diff cloudflare api --target my-worker --stage staging
+              nook cloud push github api --target owner/repo --stage prod --apply --confirm-prod github-api-prod
 
             OPTIONS:
               --vault <path>    Use a custom vault.nook or .nookbackup file

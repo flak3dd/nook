@@ -1070,4 +1070,578 @@ public sealed class NookCoreTests
             Assert.True(onAccentRatio >= 4.5, $"{theme}: Foreground on solid Accent was {onAccentRatio:0.00}:1 (< 4.5:1)");
         }
     }
+
+    [Fact]
+    public void TemplateInjectionEngine_Extracts_Resolves_Totp_And_FailsClosedOnMissing()
+    {
+        var at = DateTimeOffset.FromUnixTimeSeconds(59);
+        const string rfcTotpUri = "otpauth://totp/Example:alice@google.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&digits=6&period=30&algorithm=SHA1";
+        var notes = new List<NoteItem>
+        {
+            new()
+            {
+                Title = "Stripe Prod",
+                Folder = "payments",
+                Category = NoteCategory.ApiKey,
+                Secrets =
+                [
+                    new SecretEntry { Label = "API_KEY", Value = "sk_live_supersecret_9911", IsMaskedByDefault = true },
+                    new SecretEntry { Label = "2FA", Value = rfcTotpUri, IsMaskedByDefault = true }
+                ]
+            },
+            new()
+            {
+                Title = "Standalone Note",
+                Folder = null,
+                Category = NoteCategory.Secret,
+                Secrets =
+                [
+                    new SecretEntry { Label = "DB_PASS", Value = "UltraSecretDb!42", IsMaskedByDefault = true }
+                ]
+            }
+        };
+
+        const string validTemplate = """
+            STRIPE={{ nook://payments/Stripe Prod/API_KEY }}
+            FOLDER_FORM={{ nook://payments/API_KEY }}
+            NOTE_FORM={{ nook://Standalone Note/DB_PASS }}
+            OTP={{ nook://payments/Stripe Prod/2FA }}
+            OTP_ALIAS={{ nook://payments/Stripe Prod/TOTP }}
+            """;
+
+        var extracted = TemplateInjectionEngine.ExtractReferences(validTemplate);
+        Assert.Equal(5, extracted.Count);
+        Assert.Equal(1, extracted[0].LineNumber);
+        Assert.Equal(5, extracted[4].LineNumber);
+
+        var rendered = TemplateInjectionEngine.Render(validTemplate, notes, allowMissing: false, now: at);
+        Assert.True(rendered.IsComplete);
+        Assert.Equal(5, rendered.Resolved.Count);
+        Assert.Empty(rendered.Missing);
+        Assert.Contains("STRIPE=sk_live_supersecret_9911", rendered.RenderedText);
+        Assert.Contains("FOLDER_FORM=sk_live_supersecret_9911", rendered.RenderedText);
+        Assert.Contains("NOTE_FORM=UltraSecretDb!42", rendered.RenderedText);
+        // RFC 6238 6-digit SHA1 vector at t=59 is 287082
+        Assert.Contains("OTP=287082", rendered.RenderedText);
+        Assert.Contains("OTP_ALIAS=287082", rendered.RenderedText);
+
+        // Dry-run reports resolved/missing metadata with ZERO raw secret values
+        const string templateWithMissing = "OK={{ nook://payments/Stripe Prod/API_KEY }}\nBAD={{ nook://payments/DOES_NOT_EXIST }}";
+        var dry = TemplateInjectionEngine.DryRun(templateWithMissing, notes, now: at);
+        Assert.False(dry.IsComplete);
+        Assert.Single(dry.Resolved);
+        Assert.Single(dry.Missing);
+        Assert.DoesNotContain("sk_live_supersecret_9911", dry.RenderedText);
+        Assert.Contains(TemplateInjectionEngine.MaskedPlaceholder, dry.RenderedText);
+
+        // Fail-closed by default when missing references exist (and error message leaks zero secrets)
+        var ex = Assert.Throws<TemplateInjectionException>(() =>
+            TemplateInjectionEngine.Render(templateWithMissing, notes, allowMissing: false, now: at));
+        Assert.Single(ex.MissingReferences);
+        Assert.DoesNotContain("sk_live_supersecret_9911", ex.Message);
+
+        // --allow-missing preserves missing placeholder while resolving valid references
+        var partial = TemplateInjectionEngine.Render(templateWithMissing, notes, allowMissing: true, now: at);
+        Assert.False(partial.IsComplete);
+        Assert.Contains("OK=sk_live_supersecret_9911", partial.RenderedText);
+        Assert.Contains("BAD={{ nook://payments/DOES_NOT_EXIST }}", partial.RenderedText);
+    }
+
+    [Fact]
+    public void RepoSecretGuard_DetectsLeaksWithRedactedPreviewsOnly_IgnoresPlaceholders_AndInstallsHookSafely()
+    {
+        var tempRepo = Path.Combine(Path.GetTempPath(), $"nook-guard-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(tempRepo, ".git", "hooks"));
+        Directory.CreateDirectory(Path.Combine(tempRepo, "src"));
+        try
+        {
+            var rawStripe = string.Concat("sk_", "live_", "51H9xYzAbCdEfGhIjKlMnOpQr9a2f");
+            var rawGithub = string.Concat("ghp_", "1234567890abcdef1234567890abcdef1234");
+            var rawAws = string.Concat("AKIA", "778899AABBCCDDEE");
+            const string rawJwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzQ5MSIsInJvbGUiOiJhZG1pbiJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+
+            File.WriteAllText(Path.Combine(tempRepo, "src", "leaks.ts"), $$"""
+                const stripe = "{{rawStripe}}";
+                const gh = "{{rawGithub}}";
+                const aws = "{{rawAws}}";
+                const jwt = "{{rawJwt}}";
+                const pem = "-----BEGIN RSA PRIVATE KEY-----";
+                """);
+
+            File.WriteAllText(Path.Combine(tempRepo, ".env.example"), """
+                STRIPE_SECRET_KEY=YOUR_API_KEY
+                OTHER_KEY=sk_live_example_placeholder_1234567890
+                AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+                TEMPLATED={{ nook://payments/Stripe/API_KEY }}
+                PASS=changeme
+                """);
+
+            var report = RepoSecretGuard.ScanPath(tempRepo, suggestedFolder: "acme");
+            Assert.True(report.HasLeaks);
+            Assert.Contains(report.Findings, f => f.RuleId == "stripe-key" && f.RedactedPreview == "sk_live_••••9a2f" && f.SuggestedFolder == "acme");
+            Assert.Contains(report.Findings, f => f.RuleId == "github-token");
+            Assert.Contains(report.Findings, f => f.RuleId == "aws-access-key");
+            Assert.Contains(report.Findings, f => f.RuleId == "jwt-token");
+            Assert.Contains(report.Findings, f => f.RuleId == "pem-private-key");
+            Assert.DoesNotContain(report.Findings, f => f.FilePath.EndsWith(".env.example", StringComparison.OrdinalIgnoreCase));
+
+            // Raw secret values must NEVER appear anywhere in the serialized guard report
+            var serialized = System.Text.Json.JsonSerializer.Serialize(report);
+            Assert.DoesNotContain(rawStripe, serialized, StringComparison.Ordinal);
+            Assert.DoesNotContain(rawGithub, serialized, StringComparison.Ordinal);
+            Assert.DoesNotContain(rawAws, serialized, StringComparison.Ordinal);
+            Assert.DoesNotContain(rawJwt, serialized, StringComparison.Ordinal);
+
+            // Non-destructive git pre-commit hook installation
+            var hookPath = Path.Combine(tempRepo, ".git", "hooks", "pre-commit");
+            File.WriteAllText(hookPath, "#!/usr/bin/env sh\necho custom-hook\n");
+
+            var refused = RepoSecretGuard.InstallPreCommitHook(tempRepo, force: false);
+            Assert.False(refused.Installed);
+            Assert.True(refused.RefusedExistingNonNookHook);
+            Assert.Contains("custom-hook", File.ReadAllText(hookPath));
+
+            var forced = RepoSecretGuard.InstallPreCommitHook(tempRepo, force: true);
+            Assert.True(forced.Installed);
+            Assert.Contains(RepoSecretGuard.HookMarker, File.ReadAllText(hookPath));
+
+            // Updating an already-Nook-managed hook succeeds without --force
+            var updated = RepoSecretGuard.InstallPreCommitHook(tempRepo, force: false);
+            Assert.True(updated.Installed);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRepo)) Directory.Delete(tempRepo, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BlindMcpServer_SchemaOnly_NeverLeaksSecretValues_AndEnforcesFolderScope()
+    {
+        const string secretStripe = "sk_live_NEVER_LEAK_THIS_99887766";
+        const string secretRotated = "sk_live_OLD_ROTATED_SECRET_554433";
+        const string secretPersonal = "my_private_bank_pin_99441122";
+        const string bodySecret = "body_sensitive_note_token_776655";
+
+        var doc = new VaultDocument
+        {
+            Notes =
+            [
+                new NoteItem
+                {
+                    Title = "Stripe",
+                    Folder = "work",
+                    Category = NoteCategory.ApiKey,
+                    Body = $"Internal note containing {bodySecret}",
+                    Secrets =
+                    [
+                        new SecretEntry
+                        {
+                            Label = "STRIPE_SECRET_KEY",
+                            Value = secretStripe,
+                            IsMaskedByDefault = true,
+                            PreviousValues = [new SecretHistoryItem { Value = secretRotated }]
+                        },
+                        new SecretEntry
+                        {
+                            Label = "STRIPE_URL",
+                            Value = "https://api.stripe.com",
+                            IsMaskedByDefault = false
+                        }
+                    ]
+                },
+                new NoteItem
+                {
+                    Title = "Bank Login",
+                    Folder = "personal",
+                    Category = NoteCategory.Finance,
+                    Secrets =
+                    [
+                        new SecretEntry { Label = "PIN", Value = secretPersonal, IsMaskedByDefault = true }
+                    ]
+                }
+            ]
+        };
+
+        var integ = new IntegrationSettings
+        {
+            AllowMcpServer = true,
+            AllowedMcpFolders = ["work"],
+            PinnedProxyHosts = ["api.stripe.com"]
+        };
+
+        var server = new BlindMcpServer(doc, new McpServerOptions(AllowedFolders: ["work"], IntegrationSettings: integ));
+
+        var responses = new List<string>();
+
+        var initResp = server.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+        Assert.NotNull(initResp);
+        Assert.Contains(BlindMcpServer.ProtocolVersion, initResp);
+        responses.Add(initResp);
+
+        // Notifications return null
+        Assert.Null(server.HandleJsonRpcLine("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""));
+
+        var pingResp = server.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
+        Assert.NotNull(pingResp);
+        responses.Add(pingResp);
+
+        var toolsResp = server.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":3,"method":"tools/list"}""");
+        Assert.NotNull(toolsResp);
+        foreach (var tool in new[] { "nook_list_folders", "nook_list_items", "nook_check_env_schema", "nook_scan_leaks", "nook_cloud_diff_plan", "nook_proxy_status" })
+        {
+            Assert.Contains(tool, toolsResp);
+        }
+        responses.Add(toolsResp);
+
+        var foldersResp = server.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nook_list_folders","arguments":{}}}""");
+        Assert.NotNull(foldersResp);
+        Assert.Contains("work", foldersResp);
+        Assert.DoesNotContain("personal", foldersResp);
+        responses.Add(foldersResp);
+
+        var itemsResp = server.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nook_list_items","arguments":{"folder":"work"}}}""");
+        Assert.NotNull(itemsResp);
+        Assert.Contains("STRIPE_SECRET_KEY", itemsResp);
+        responses.Add(itemsResp);
+
+        // Disallowed folder is blocked cleanly
+        var blockedItemsResp = server.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"nook_list_items","arguments":{"folder":"personal"}}}""");
+        Assert.NotNull(blockedItemsResp);
+        Assert.Contains("\"isError\":true", blockedItemsResp);
+        Assert.DoesNotContain("Bank Login", blockedItemsResp);
+        responses.Add(blockedItemsResp);
+
+        var envSchemaResp = server.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nook_check_env_schema","arguments":{"folder":"work","requiredKeys":["STRIPE_SECRET_KEY","MISSING_VAR"]}}}""");
+        Assert.NotNull(envSchemaResp);
+        Assert.Contains("STRIPE_SECRET_KEY", envSchemaResp);
+        Assert.Contains("MISSING_VAR", envSchemaResp);
+        responses.Add(envSchemaResp);
+
+        var diffResp = server.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"nook_cloud_diff_plan","arguments":{"folder":"work","provider":"cloudflare","remoteKeys":[]}}}""");
+        Assert.NotNull(diffResp);
+        Assert.Contains("STRIPE_SECRET_KEY", diffResp);
+        responses.Add(diffResp);
+
+        var proxyResp = server.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"nook_proxy_status","arguments":{}}}""");
+        Assert.NotNull(proxyResp);
+        Assert.Contains("api.stripe.com", proxyResp);
+        responses.Add(proxyResp);
+
+        // CRITICAL INVARIANT: ZERO raw secret values, rotated history values, or note body secrets in ANY MCP response
+        foreach (var resp in responses)
+        {
+            Assert.DoesNotContain(secretStripe, resp, StringComparison.Ordinal);
+            Assert.DoesNotContain(secretRotated, resp, StringComparison.Ordinal);
+            Assert.DoesNotContain(secretPersonal, resp, StringComparison.Ordinal);
+            Assert.DoesNotContain(bodySecret, resp, StringComparison.Ordinal);
+        }
+
+        var cfg = BlindMcpServer.BuildClientConfigJson("nook-cli.exe", ["work"]);
+        Assert.Contains("--allow-folders", cfg);
+        Assert.Contains("work", cfg);
+    }
+
+    [Fact]
+    public async Task HostPinnedCredentialProxy_EnforcesAuthHostPinTtl_AndScrubsEncodedSecretEchoes()
+    {
+        const string rawSecret = "sk_live_proxy+secret/99=88";
+        var doc = new VaultDocument
+        {
+            Notes =
+            [
+                new NoteItem
+                {
+                    Title = "Stripe",
+                    Folder = "payments",
+                    Category = NoteCategory.ApiKey,
+                    Secrets =
+                    [
+                        new SecretEntry { Label = "ENDPOINT", Value = "https://api.stripe.com/v1", IsMaskedByDefault = false },
+                        new SecretEntry { Label = "API_KEY", Value = rawSecret, IsMaskedByDefault = true }
+                    ]
+                }
+            ]
+        };
+
+        var token = HostPinnedCredentialProxy.GenerateProxyToken();
+        Assert.Equal(64, token.Length);
+
+        var now = DateTimeOffset.UtcNow;
+        var policy = new ProxyPolicy(
+            Token: token,
+            ExpiresAt: now.AddMinutes(10),
+            AllowedHosts: ["api.stripe.com"],
+            AllowNoteEndpointHosts: false);
+
+        var authHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Authorization"] = "Bearer {{ nook://payments/Stripe/API_KEY }}"
+        };
+
+        // 1. Missing token -> 401 without resolving secrets
+        var noTok = HostPinnedCredentialProxy.EvaluateRequest(policy, doc.Notes, "https://api.stripe.com/v1/charges", authHeaders, now);
+        Assert.False(noTok.Allowed);
+        Assert.Equal(401, noTok.StatusCode);
+        Assert.False(noTok.SecretsResolved);
+        Assert.Empty(noTok.ResolvedHeaders);
+
+        // 2. Wrong token -> 401 without resolving secrets
+        var badTokHeaders = new Dictionary<string, string>(authHeaders) { [HostPinnedCredentialProxy.TokenHeaderName] = "wrong-token" };
+        var badTok = HostPinnedCredentialProxy.EvaluateRequest(policy, doc.Notes, "https://api.stripe.com/v1/charges", badTokHeaders, now);
+        Assert.False(badTok.Allowed);
+        Assert.Equal(401, badTok.StatusCode);
+        Assert.False(badTok.SecretsResolved);
+
+        // 3. Expired TTL -> 401 without resolving secrets
+        var validHeaders = new Dictionary<string, string>(authHeaders) { [HostPinnedCredentialProxy.TokenHeaderName] = token };
+        var expired = HostPinnedCredentialProxy.EvaluateRequest(policy, doc.Notes, "https://api.stripe.com/v1/charges", validHeaders, now.AddMinutes(15));
+        Assert.False(expired.Allowed);
+        Assert.Equal(401, expired.StatusCode);
+        Assert.False(expired.SecretsResolved);
+
+        // 4. Unpinned host -> 403 BEFORE resolving any placeholder
+        var unpinned = HostPinnedCredentialProxy.EvaluateRequest(policy, doc.Notes, "https://evil.example.com/steal", validHeaders, now);
+        Assert.False(unpinned.Allowed);
+        Assert.Equal(403, unpinned.StatusCode);
+        Assert.False(unpinned.SecretsResolved);
+        Assert.Empty(unpinned.SubstitutedSecrets);
+
+        // 5. Non-HTTPS remote host -> 403 even if host is pinned
+        var plainHttp = HostPinnedCredentialProxy.EvaluateRequest(policy, doc.Notes, "http://api.stripe.com/v1/charges", validHeaders, now);
+        Assert.False(plainHttp.Allowed);
+        Assert.Equal(403, plainHttp.StatusCode);
+        Assert.False(plainHttp.SecretsResolved);
+
+        // 6. Pinned HTTPS host + valid token -> allowed, header resolved, proxy token stripped
+        var allowed = HostPinnedCredentialProxy.EvaluateRequest(policy, doc.Notes, "https://api.stripe.com/v1/charges", validHeaders, now);
+        Assert.True(allowed.Allowed);
+        Assert.Equal(200, allowed.StatusCode);
+        Assert.True(allowed.SecretsResolved);
+        Assert.Equal($"Bearer {rawSecret}", allowed.ResolvedHeaders["Authorization"]);
+        Assert.False(allowed.ResolvedHeaders.ContainsKey(HostPinnedCredentialProxy.TokenHeaderName));
+
+        // 7. Response scrubbing covers raw, Base64, Base64Url, and URL-encoded copies
+        var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(rawSecret));
+        var b64Url = b64.TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var urlEnc = Uri.EscapeDataString(rawSecret);
+        var echoed = $"raw={rawSecret} b64={b64} b64url={b64Url} url={urlEnc}";
+        var scrubbed = HostPinnedCredentialProxy.ScrubSecrets(echoed, allowed.SubstitutedSecrets);
+        Assert.DoesNotContain(rawSecret, scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain(b64, scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain(b64Url, scrubbed, StringComparison.Ordinal);
+        Assert.DoesNotContain(urlEnc, scrubbed, StringComparison.Ordinal);
+        Assert.Contains(HostPinnedCredentialProxy.RedactionMarker, scrubbed);
+
+        // 8. End-to-end loopback TcpListener proxy server test with echoing mock upstream
+        string? capturedUpstreamAuth = null;
+        var upstreamInvocations = 0;
+        using var mockHandler = new FakeEchoUpstreamHandler(req =>
+        {
+            upstreamInvocations++;
+            capturedUpstreamAuth = req.Headers.TryGetValues("Authorization", out var vals) ? string.Join(",", vals) : null;
+            var payload = $"echo raw={rawSecret} b64={b64} url={urlEnc}";
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "text/plain")
+            };
+        });
+
+        await using var proxyServer = new HostPinnedCredentialProxyServer(doc, policy, port: 0, upstreamHandler: mockHandler);
+        proxyServer.Start();
+        Assert.True(proxyServer.BoundPort > 0);
+
+        using var client = new System.Net.Http.HttpClient();
+
+        // Unpinned host over loopback server -> 403, upstream NEVER called
+        using (var badReq = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, $"{proxyServer.BaseUrl}/proxy"))
+        {
+            badReq.Headers.Add(HostPinnedCredentialProxy.TokenHeaderName, token);
+            badReq.Headers.Add(HostPinnedCredentialProxy.TargetUrlHeaderName, "https://attacker.invalid/exfil");
+            badReq.Headers.TryAddWithoutValidation("Authorization", "Bearer {{ nook://payments/Stripe/API_KEY }}");
+            using var badResp = await client.SendAsync(badReq);
+            Assert.Equal(System.Net.HttpStatusCode.Forbidden, badResp.StatusCode);
+            Assert.Equal(0, upstreamInvocations);
+        }
+
+        // Pinned host over loopback server -> 200, upstream receives secret, client response has ALL copies scrubbed
+        using (var okReq = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, $"{proxyServer.BaseUrl}/proxy"))
+        {
+            okReq.Headers.Add(HostPinnedCredentialProxy.TokenHeaderName, token);
+            okReq.Headers.Add(HostPinnedCredentialProxy.TargetUrlHeaderName, "https://api.stripe.com/v1/charges");
+            okReq.Headers.TryAddWithoutValidation("Authorization", "Bearer {{ nook://payments/Stripe/API_KEY }}");
+            using var okResp = await client.SendAsync(okReq);
+            Assert.Equal(System.Net.HttpStatusCode.OK, okResp.StatusCode);
+            Assert.Equal(1, upstreamInvocations);
+            Assert.Equal($"Bearer {rawSecret}", capturedUpstreamAuth);
+
+            var clientBody = await okResp.Content.ReadAsStringAsync();
+            Assert.DoesNotContain(rawSecret, clientBody, StringComparison.Ordinal);
+            Assert.DoesNotContain(b64, clientBody, StringComparison.Ordinal);
+            Assert.DoesNotContain(urlEnc, clientBody, StringComparison.Ordinal);
+            Assert.Contains(HostPinnedCredentialProxy.RedactionMarker, clientBody);
+        }
+    }
+
+    [Fact]
+    public void CloudSecretBridge_ComputesSha256Diff_EnforcesProdAndApplyGuards_AndNeverUsesArgvForSecrets()
+    {
+        var lastPushedAt = DateTimeOffset.Parse("2026-06-01T12:00:00Z");
+        const string unchangedSecret = "unchanged-secret-value-1111";
+        const string changedSecret = "rotated-secret-value-2222";
+        const string driftSecret = "drifted-secret-value-3333";
+        const string addedSecret = "brand-new-secret-value-4444";
+
+        var target = new CloudBridgeTarget
+        {
+            Name = "payments-prod",
+            Provider = CloudProviderKind.GitHub,
+            VaultFolder = "payments",
+            Stage = "prod",
+            ProjectOrRepo = "acme/payments",
+            LastPushedAt = lastPushedAt,
+            LastPushedFingerprints = new Dictionary<string, string>
+            {
+                ["UNCHANGED_KEY"] = CloudSecretBridge.ComputeFingerprint(unchangedSecret),
+                ["CHANGED_KEY"] = CloudSecretBridge.ComputeFingerprint("old-value-before-rotation"),
+                ["DRIFT_KEY"] = CloudSecretBridge.ComputeFingerprint(driftSecret)
+            }
+        };
+
+        var vaultVars = new Dictionary<string, string>
+        {
+            ["UNCHANGED_KEY"] = unchangedSecret,
+            ["CHANGED_KEY"] = changedSecret,
+            ["DRIFT_KEY"] = driftSecret,
+            ["ADDED_KEY"] = addedSecret
+        };
+
+        var remote = new List<RemoteCloudSecretInfo>
+        {
+            new("UNCHANGED_KEY", lastPushedAt.AddMinutes(-5)),
+            new("CHANGED_KEY", lastPushedAt.AddMinutes(-5)),
+            new("DRIFT_KEY", lastPushedAt.AddHours(2)), // Modified remotely AFTER LastPushedAt!
+            new("REMOTE_ONLY_KEY", lastPushedAt.AddDays(-1))
+        };
+
+        var plan = CloudSecretBridge.ComputeDiffPlan(target, vaultVars, remote);
+        Assert.True(plan.IsProductionStage);
+        Assert.Equal(1, plan.AddedCount);
+        Assert.Equal(1, plan.ChangedCount);
+        Assert.Equal(1, plan.UnchangedCount);
+        Assert.Equal(1, plan.RemoteDriftCount);
+        Assert.Equal(1, plan.RemoteOnlyCount);
+        Assert.Contains(plan.Items, i => i.Key == "ADDED_KEY" && i.Kind == CloudSecretDiffKind.Added);
+        Assert.Contains(plan.Items, i => i.Key == "CHANGED_KEY" && i.Kind == CloudSecretDiffKind.Changed);
+        Assert.Contains(plan.Items, i => i.Key == "UNCHANGED_KEY" && i.Kind == CloudSecretDiffKind.Unchanged);
+        Assert.Contains(plan.Items, i => i.Key == "DRIFT_KEY" && i.Kind == CloudSecretDiffKind.RemoteDrift);
+        Assert.Contains(plan.Items, i => i.Key == "REMOTE_ONLY_KEY" && i.Kind == CloudSecretDiffKind.RemoteOnly);
+
+        // Zero plaintext secret values in diff plan or target metadata
+        var planJson = System.Text.Json.JsonSerializer.Serialize(plan);
+        foreach (var raw in new[] { unchangedSecret, changedSecret, driftSecret, addedSecret })
+        {
+            Assert.DoesNotContain(raw, planJson, StringComparison.Ordinal);
+        }
+
+        // Dry-run-first and production confirmation preconditions
+        var dryOnly = CloudSecretBridge.ValidatePushPreconditions(target, apply: false, confirmProdTarget: null);
+        Assert.False(dryOnly.CanExecutePush);
+        Assert.True(dryOnly.IsDryRunOnly);
+
+        var prodMissingConfirm = CloudSecretBridge.ValidatePushPreconditions(target, apply: true, confirmProdTarget: null);
+        Assert.False(prodMissingConfirm.CanExecutePush);
+        Assert.True(prodMissingConfirm.RequiresProdConfirmation);
+
+        var prodWrongConfirm = CloudSecretBridge.ValidatePushPreconditions(target, apply: true, confirmProdTarget: "wrong-name");
+        Assert.False(prodWrongConfirm.CanExecutePush);
+
+        var prodReadOnly = CloudSecretBridge.ValidatePushPreconditions(target, apply: true, confirmProdTarget: "payments-prod", isReadOnly: true);
+        Assert.False(prodReadOnly.CanExecutePush);
+
+        var prodOk = CloudSecretBridge.ValidatePushPreconditions(target, apply: true, confirmProdTarget: "payments-prod");
+        Assert.True(prodOk.CanExecutePush);
+
+        // Stdin-only CLI command construction across all 3 providers — ZERO secret values in argv!
+        var pushSecrets = new Dictionary<string, string> { ["API_SECRET"] = addedSecret };
+        foreach (var provider in new[] { CloudProviderKind.Cloudflare, CloudProviderKind.GitHub, CloudProviderKind.Railway })
+        {
+            var t = new CloudBridgeTarget { Name = "t", Provider = provider, VaultFolder = "payments", Stage = "dev", ProjectOrRepo = "acme/app", ServiceOrWorker = "api" };
+            var cmds = CloudSecretBridge.BuildPushCommands(t, pushSecrets);
+            Assert.NotEmpty(cmds);
+            foreach (var cmd in cmds)
+            {
+                Assert.All(cmd.Arguments, arg => Assert.DoesNotContain(addedSecret, arg, StringComparison.Ordinal));
+                Assert.NotNull(cmd.StdinPayload);
+                Assert.Contains(addedSecret, cmd.StdinPayload, StringComparison.Ordinal);
+            }
+        }
+
+        // ParseRemoteListJson discards Railway values and parses GitHub updatedAt
+        var ghParsed = CloudSecretBridge.ParseRemoteListJson(CloudProviderKind.GitHub, """[{"name":"STRIPE_KEY","updatedAt":"2026-06-02T10:00:00Z"}]""");
+        Assert.Single(ghParsed);
+        Assert.Equal("STRIPE_KEY", ghParsed[0].Key);
+        Assert.NotNull(ghParsed[0].UpdatedAt);
+
+        var rwParsed = CloudSecretBridge.ParseRemoteListJson(CloudProviderKind.Railway, """{"DB_URL":"secret_should_be_discarded"}""");
+        Assert.Single(rwParsed);
+        Assert.Equal("DB_URL", rwParsed[0].Key);
+    }
+
+    [Fact]
+    public void AppSettings_LegacyJson_DefaultsAllIntegrationSettingsToOptInOff()
+    {
+        const string legacyJson = """{"Theme":"sakura","HideFromScreenShare":true}""";
+        var decoded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(legacyJson);
+        Assert.NotNull(decoded);
+        Assert.NotNull(decoded.Integrations);
+        Assert.False(decoded.Integrations.AllowMcpServer);
+        Assert.False(decoded.Integrations.AllowCredentialProxy);
+        Assert.False(decoded.Integrations.AllowCloudBridges);
+        Assert.Empty(decoded.Integrations.AllowedMcpFolders);
+        Assert.Empty(decoded.Integrations.PinnedProxyHosts);
+        Assert.Empty(decoded.Integrations.CloudTargets);
+
+        // Explicit null Integrations in JSON degrades safely to default OFF object
+        const string nullIntegJson = """{"Theme":"matcha","Integrations":null}""";
+        var decodedNull = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(nullIntegJson);
+        Assert.NotNull(decodedNull);
+        Assert.NotNull(decodedNull.Integrations);
+        Assert.False(decodedNull.Integrations.AllowMcpServer);
+
+        // Roundtrip persistence of IntegrationSettings including SHA-256 fingerprint targets
+        decoded.Integrations.AllowMcpServer = true;
+        decoded.Integrations.AllowedMcpFolders = ["work", "staging"];
+        decoded.Integrations.PinnedProxyHosts = ["api.stripe.com"];
+        decoded.Integrations.CloudTargets =
+        [
+            new CloudBridgeTarget
+            {
+                Name = "cf-prod",
+                Provider = CloudProviderKind.Cloudflare,
+                VaultFolder = "work",
+                Stage = "prod",
+                LastPushedFingerprints = new Dictionary<string, string> { ["API_KEY"] = CloudSecretBridge.ComputeFingerprint("demo") }
+            }
+        ];
+
+        var roundtripped = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(
+            System.Text.Json.JsonSerializer.Serialize(decoded));
+        Assert.NotNull(roundtripped);
+        Assert.True(roundtripped.Integrations.AllowMcpServer);
+        Assert.False(roundtripped.Integrations.AllowCredentialProxy);
+        Assert.Equal(["work", "staging"], roundtripped.Integrations.AllowedMcpFolders);
+        Assert.Equal(["api.stripe.com"], roundtripped.Integrations.PinnedProxyHosts);
+        Assert.Single(roundtripped.Integrations.CloudTargets);
+        Assert.Equal(CloudProviderKind.Cloudflare, roundtripped.Integrations.CloudTargets[0].Provider);
+    }
+
+    private sealed class FakeEchoUpstreamHandler(Func<System.Net.Http.HttpRequestMessage, System.Net.Http.HttpResponseMessage> responder)
+        : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
+    }
 }

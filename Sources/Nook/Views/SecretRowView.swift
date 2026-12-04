@@ -39,53 +39,187 @@ struct SecretRowView: View {
         entry.expiryState()
     }
 
+    private var fieldLeadingIcon: String {
+        if totpConfig != nil { return "clock.badge.checkmark" }
+        let lower = entry.label.lowercased()
+        if lower.contains("user") || lower.contains("email") || lower.contains("login") {
+            return "person"
+        }
+        if lower.contains("url") || lower.contains("host") || lower.contains("domain") {
+            return "globe"
+        }
+        return entry.isMaskedByDefault ? "lock" : "text.alignleft"
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 4) {
-                if isQuickPasteTarget {
-                    Text("⏎")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color(pastel: palette.accent))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color(pastel: palette.accentSoft), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .help("Press Return in search to copy this secret")
+        HStack(spacing: 12) {
+            Image(systemName: fieldLeadingIcon)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(Color(pastel: isQuickPasteTarget ? palette.accent : palette.secondaryInk))
+                .frame(width: 22)
+
+            // Stacked 2-line field layout: quiet label + badges on top, clean value below
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    TextField("Field label", text: labelBinding)
+                        .textFieldStyle(.plain)
+                        .font(.nook(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color(pastel: palette.secondaryInk))
+
+                    if isQuickPasteTarget {
+                        Text("⏎ Quick-Paste")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color(pastel: palette.accent))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color(pastel: palette.accentSoft), in: Capsule())
+                    }
+
+                    statusBadges
+
+                    if let jwt = jwtInfo {
+                        Button {
+                            isShowingJwtPopover.toggle()
+                        } label: {
+                            Text(jwt.isExpired() ? "JWT Expired" : "JWT")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(jwt.isExpired() ? Color.red : Color(pastel: palette.accent))
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    jwt.isExpired() ? Color.red.opacity(0.12) : Color(pastel: palette.accentSoft),
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Inspect JWT header, claims & expiration offline")
+                    }
                 }
 
-                TextField("Label", text: labelBinding)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color(pastel: palette.secondaryInk))
+                valueSurface
             }
-            .frame(width: 152, alignment: .leading)
-            .help(entry.label)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Divider()
-                .frame(height: 14)
-                .overlay(Color(pastel: palette.border).opacity(0.6))
-
-            valueSurface
-
-            statusBadges
-
-            HStack(spacing: 4) {
-                if let jwt = jwtInfo {
-                    Button {
-                        isShowingJwtPopover.toggle()
-                    } label: {
-                        Text(jwt.isExpired() ? "JWT!" : "JWT")
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(jwt.isExpired() ? Color.red : Color(pastel: palette.accent))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(
-                                jwt.isExpired() ? Color.red.opacity(0.12) : Color(pastel: palette.accentSoft),
-                                in: Capsule()
-                            )
+            // Right: only 3 calm controls (Reveal · Copy · More •••). Destructive delete stays safely inside •••.
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
+                        onToggleVisibility()
                     }
-                    .buttonStyle(.plain)
-                    .help("Inspect JWT header, claims & expiration locally offline")
-                    .popover(isPresented: $isShowingJwtPopover, arrowEdge: .bottom) {
+                } label: {
+                    Image(systemName: isRevealed ? "eye.slash" : "eye")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color(pastel: palette.secondaryInk))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 30, height: 30)
+                        .background(Color(pastel: palette.idleCard), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(Color(pastel: palette.border).opacity(0.65), lineWidth: 0.8)
+                        )
+                }
+                .buttonStyle(.nookTactile)
+                .nookControl(
+                    isRevealed ? "Mask \(entry.label)" : "Reveal \(entry.label)",
+                    hint: isRevealed ? "Hides this secret value" : "Reveals this secret value"
+                )
+
+                Button(action: triggerCopy) {
+                    HStack(spacing: 4) {
+                        Image(systemName: justCopied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .contentTransition(.symbolEffect(.replace))
+                        if justCopied {
+                            Text("Copied")
+                                .font(.nook(size: 11, weight: .semibold))
+                        }
+                    }
+                    .foregroundStyle(Color(pastel: justCopied ? palette.accent : palette.primaryInk))
+                    .padding(.horizontal, justCopied ? 9 : 0)
+                    .frame(minWidth: 30, minHeight: 30)
+                    .background(
+                        Color(pastel: justCopied ? palette.accentSoft : palette.idleCard),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(Color(pastel: justCopied ? palette.accent : palette.border).opacity(justCopied ? 0.7 : 0.65), lineWidth: 0.9)
+                    )
+                }
+                .buttonStyle(.nookTactile)
+                .scaleEffect(justCopied && !reduceMotion ? 1.04 : 1.0)
+                .disabled(entry.value.isEmpty)
+                .opacity(entry.value.isEmpty ? 0.45 : 1)
+                .nookControl(
+                    totpConfig != nil ? "Copy 2FA code for \(entry.label)" : "Copy \(entry.label)",
+                    hint: "Copies value to clipboard"
+                )
+
+                Menu {
+                    if !entry.value.isEmpty {
+                        Button(action: onAutoType) {
+                            Label("Auto-Type Value", systemImage: "keyboard")
+                        }
+                    }
+                    if totpConfig == nil {
+                        Button(action: onGenerate) {
+                            Label("Generate & Rotate Secret", systemImage: "wand.and.stars")
+                        }
+                    } else {
+                        Button(action: onCopyRawSeed) {
+                            Label("Copy Raw 2FA Seed", systemImage: "key")
+                        }
+                    }
+                    Button {
+                        isShowingLifecyclePopover = true
+                    } label: {
+                        Label(
+                            entry.previousValues.isEmpty ? "Set Expiry / Lifecycle…" : "Expiry & Rotation History (\(entry.previousValues.count))…",
+                            systemImage: entry.previousValues.isEmpty ? "calendar.badge.clock" : "clock.arrow.circlepath"
+                        )
+                    }
+                    if jwtInfo != nil {
+                        Button {
+                            isShowingJwtPopover = true
+                        } label: {
+                            Label("Inspect JWT Claims…", systemImage: "doc.text.magnifyingglass")
+                        }
+                    }
+                    Divider()
+                    Button(role: .destructive, action: onDelete) {
+                        Label("Remove Field", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(pastel: palette.secondaryInk))
+                        .frame(width: 28, height: 30)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("More actions for \(entry.label)")
+                .popover(isPresented: $isShowingLifecyclePopover, arrowEdge: .bottom) {
+                    SecretLifecyclePopover(
+                        entry: entry,
+                        hasTOTP: totpConfig != nil,
+                        palette: palette,
+                        onSetExpiry: onSetExpiry,
+                        onRestoreHistory: { item in
+                            onRestoreHistory(item)
+                            isShowingLifecyclePopover = false
+                        },
+                        onClearHistory: onClearHistory,
+                        onCopyRawSeed: {
+                            onCopyRawSeed()
+                            isShowingLifecyclePopover = false
+                        },
+                        onCopyHistoryValue: { val in
+                            onCopyRawValue(val, "\(entry.label) (previous)")
+                        }
+                    )
+                }
+                .popover(isPresented: $isShowingJwtPopover, arrowEdge: .bottom) {
+                    if let jwt = jwtInfo {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Text("Offline JWT Inspector (\(jwt.algorithm))")
@@ -117,131 +251,11 @@ struct SecretRowView: View {
                         .frame(width: 310)
                     }
                 }
-
-                if isHovered && !entry.value.isEmpty {
-                    Button(action: onAutoType) {
-                        Image(systemName: "keyboard")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Color(pastel: palette.secondaryInk))
-                            .frame(width: 22, height: 22)
-                            .background(Color(pastel: palette.idleCard), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.nookTactile)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)))
-                    .help("Zero-clipboard Auto-Type into previous app")
-                }
-
-                let hasLifecycleMetadata = (entry.expiresAt != nil) || !entry.previousValues.isEmpty
-                if isHovered || hasLifecycleMetadata || isShowingLifecyclePopover {
-                    Button {
-                        isShowingLifecyclePopover.toggle()
-                    } label: {
-                        Image(systemName: entry.previousValues.isEmpty ? "calendar.badge.clock" : "clock.arrow.circlepath")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color(pastel: hasLifecycleMetadata ? palette.accent : palette.secondaryInk))
-                            .frame(width: 22, height: 22)
-                            .background(
-                                Color(pastel: hasLifecycleMetadata ? palette.accentSoft : palette.idleCard).opacity(0.75),
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                    }
-                    .buttonStyle(.nookTactile)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)))
-                    .help("Token expiry & rotation history")
-                    .popover(isPresented: $isShowingLifecyclePopover, arrowEdge: .bottom) {
-                        SecretLifecyclePopover(
-                            entry: entry,
-                            hasTOTP: totpConfig != nil,
-                            palette: palette,
-                            onSetExpiry: onSetExpiry,
-                            onRestoreHistory: { item in
-                                onRestoreHistory(item)
-                                isShowingLifecyclePopover = false
-                            },
-                            onClearHistory: onClearHistory,
-                            onCopyRawSeed: {
-                                onCopyRawSeed()
-                                isShowingLifecyclePopover = false
-                            },
-                            onCopyHistoryValue: { val in
-                                onCopyRawValue(val, "\(entry.label) (previous)")
-                            }
-                        )
-                    }
-                }
-
-                if (isHovered || entry.value.isEmpty) && totpConfig == nil {
-                    Button(action: onGenerate) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color(pastel: palette.secondaryInk))
-                            .frame(width: 22, height: 22)
-                            .background(Color(pastel: palette.accentSoft).opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.nookTactile)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)))
-                    .help("Generate & rotate random secret (retains previous value in history)")
-                }
-
-                Button {
-                    withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
-                        onToggleVisibility()
-                    }
-                } label: {
-                    Image(systemName: isRevealed ? "eye.slash" : "eye")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color(pastel: palette.secondaryInk))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 22, height: 22)
-                        .background(
-                            palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.04),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                }
-                .buttonStyle(.nookTactile)
-                .help(isRevealed ? (totpConfig != nil ? "Show live 2FA code" : "Mask secret") : (totpConfig != nil ? "Edit 2FA Base32 / otpauth seed" : "Reveal secret"))
-
-                Button(action: triggerCopy) {
-                    HStack(spacing: 3) {
-                        Image(systemName: justCopied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .contentTransition(.symbolEffect(.replace))
-                        Text(justCopied ? "Copied" : (totpConfig != nil ? "2FA" : "Copy"))
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(Color(pastel: justCopied ? palette.accent : palette.primaryInk))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        Color(pastel: palette.accentSoft).opacity(justCopied ? 1.0 : 0.85),
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Color(pastel: palette.accent).opacity(justCopied ? 0.65 : 0), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.nookTactile)
-                .scaleEffect(justCopied && !reduceMotion ? 1.05 : 1.0)
-                .disabled(entry.value.isEmpty)
-                .opacity(entry.value.isEmpty ? 0.45 : 1)
-                .help(totpConfig != nil ? "Copy live 6-digit 2FA code" : "Copy value to clipboard")
-
-                if isHovered {
-                    Button(action: onDelete) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color(pastel: palette.secondaryInk))
-                            .frame(width: 20, height: 20)
-                    }
-                    .buttonStyle(.nookTactile)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)))
-                    .help("Remove secret row")
-                }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 54)
         .background(
             Color(pastel: palette.secretRowBackground),
             in: RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -250,16 +264,9 @@ struct SecretRowView: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .stroke(
                     Color(pastel: (justCopied || isQuickPasteTarget) ? palette.accent : palette.border)
-                        .opacity((justCopied || isQuickPasteTarget) ? 0.95 : (isHovered ? 0.95 : 0.65)),
-                    lineWidth: (justCopied || isQuickPasteTarget) ? 1.4 : 1
+                        .opacity((justCopied || isQuickPasteTarget) ? 0.9 : (isHovered ? 0.9 : 0.65)),
+                    lineWidth: (justCopied || isQuickPasteTarget) ? 1.3 : 0.9
                 )
-        )
-        .shadow(
-            color: Color(pastel: (justCopied || isQuickPasteTarget) ? palette.accent : palette.primaryInk)
-                .opacity(justCopied ? 0.16 : (isHovered ? (palette.isDark ? 0.22 : 0.06) : 0)),
-            radius: justCopied ? 7 : (isHovered ? 5 : 0),
-            x: 0,
-            y: isHovered ? 2 : 0
         )
         .animation(NookMotion.resolve(NookMotion.bouncy, reduceMotion: reduceMotion), value: justCopied)
         .animation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion), value: isHovered)

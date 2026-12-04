@@ -778,7 +778,15 @@ internal sealed partial class MainWindow : Window
                 Kind = kind,
                 Color = _editingEndpointColor
             };
-            if (existing is null) _quickLaunchItems.Add(item);
+            if (existing is null)
+            {
+                _quickLaunchItems.Add(item);
+                if (_settings.IsQuickLaunchCollapsed)
+                {
+                    _settings.IsQuickLaunchCollapsed = false;
+                    _settingsStore.Save(_settings);
+                }
+            }
             else
             {
                 var idx = _quickLaunchItems.FindIndex(x => x.Id == existing.Id);
@@ -906,7 +914,7 @@ internal sealed partial class MainWindow : Window
             AddToggle(stack, "Quick-Paste on Enter (copies matched secret / 2FA code & restores previous app)", _settings.QuickPasteAutoDismiss, v => { _settings.QuickPasteAutoDismiss = v; _settingsStore.Save(_settings); });
             AddToggle(stack, "Launch Nook in System Tray at Windows Startup", Win32Interop.IsLaunchAtStartupEnabled(), v => { Win32Interop.SetLaunchAtStartup(v, out _); });
             AddToggle(stack, "Hide automatically when clicking outside", _settings.HideOnOutsideClick, v => { _settings.HideOnOutsideClick = v; _settingsStore.Save(_settings); });
-            AddToggle(stack, "Collapse Quick Launch bar at bottom of workspace", _settings.IsQuickLaunchCollapsed, v => { _settings.IsQuickLaunchCollapsed = v; _settingsStore.Save(_settings); RebuildQuickLaunchBar(); });
+            AddToggle(stack, "Collapse Quick Launch bar at bottom of workspace", _settings.IsQuickLaunchCollapsed, v => { _settings.IsQuickLaunchCollapsed = v; _settingsStore.Save(_settings); RebuildQuickLaunchBar(); RebuildFooter(); });
         }
         else if (_settingsTab == SettingsTab.Appearance)
         {
@@ -1126,10 +1134,21 @@ internal sealed partial class MainWindow : Window
             stack.Children.Add(new TextBlock { Text = "Vault Diagnostics & Developer Tools", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 0, 0, 6) });
             stack.Children.Add(new TextBlock { Text = $"Active Vault: {activeProfile.Icon} {activeProfile.Name} ({_settings.VaultProfiles.Count} configured)", FontSize = 12, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 0, 0, 3) });
             stack.Children.Add(new TextBlock { Text = $"Vault Path: {_vaultStore.VaultPath}", FontFamily = MonoFont, FontSize = 11, Foreground = BrushOf(p.SecondaryInk), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) });
-            stack.Children.Add(new TextBlock { Text = "CLI Runner: nook-cli.exe env <folder> -- <command>", FontFamily = MonoFont, FontSize = 11, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 0, 0, 10) });
+            stack.Children.Add(new TextBlock { Text = "CLI Runner: nook-cli.exe env <folder> -- <command>", FontFamily = MonoFont, FontSize = 11, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 0, 0, 4) });
+            var integ = _settings.Integrations;
+            stack.Children.Add(new TextBlock
+            {
+                Text = $"Integrations (Opt-In): MCP {(integ.AllowMcpServer ? "ON" : "Off")} · Proxy {(integ.AllowCredentialProxy ? "ON" : "Off")} ({integ.PinnedProxyHosts.Count} host(s)) · Cloud Bridges {(integ.AllowCloudBridges ? "ON" : "Off")} ({integ.CloudTargets.Count} target(s))",
+                FontFamily = MonoFont,
+                FontSize = 10.8,
+                Foreground = BrushOf(p.SecondaryInk),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
 
             var advBtns = new WrapPanel();
-            advBtns.Children.Add(MakePillButton("🔑 Generate Ed25519 SSH Keypair", p.AccentSoft, p.Accent, () => GenerateSshKeyNote(null)));
+            advBtns.Children.Add(MakePillButton("🔌 Integrations & Bridges…", p.AccentSoft, p.Accent, () => OpenIntegrationsOverlay(IntegrationsTab.AiAgentsMcp)));
+            advBtns.Children.Add(MakePillButton("🔑 Generate Ed25519 SSH Keypair", p.IdleCard, p.PrimaryInk, () => GenerateSshKeyNote(null)));
             advBtns.Children.Add(MakePillButton("🛡 Open Security Health Dashboard", p.IdleCard, p.PrimaryInk, () => { _overlay = OverlayMode.SecurityHealth; RebuildAll(); }));
             advBtns.Children.Add(MakePillButton("Export Encrypted Recovery Copy…", p.IdleCard, p.PrimaryInk, ExportEncryptedRecoveryCopy));
             stack.Children.Add(advBtns);
@@ -1614,6 +1633,204 @@ internal sealed partial class MainWindow : Window
         FlushSave();
         _diffStatus = $"Pulled {pullable.Count} key(s) from .env into '{rep.FolderName}'";
         RunDotEnvDiff();
+    }
+
+    private void OpenIntegrationsOverlay(IntegrationsTab tab)
+    {
+        if (_isLocked || MustConcealVault) return;
+        _integrationsState.ActiveTab = tab;
+        _overlay = OverlayMode.Integrations;
+        RebuildAll();
+    }
+
+    private UIElement BuildIntegrationsOverlay()
+    {
+        var activeProfile = _settings.EnsureActiveProfile();
+        return SharedVaultUiBuilders.BuildIntegrationsOverlay(
+            state: _integrationsState,
+            settings: _settings,
+            activeNotes: ActiveNotes,
+            allFolders: AllFolderNames,
+            isReadOnly: false,
+            cliBinaryName: "nook-cli.exe",
+            customVaultPath: activeProfile.VaultPath,
+            theme: EffectiveTheme,
+            p: Palette,
+            uiFont: UiFont,
+            monoFont: MonoFont,
+            onClose: () => { _overlay = OverlayMode.None; RebuildAll(); },
+            onRefresh: RebuildMainContent,
+            onSaveSettings: () => _settingsStore.Save(_settings),
+            onCopyText: (text, label) =>
+            {
+                _clipboard.CopySecret(text, label, ClipboardClearDuration.Off);
+                _smartBanner = $"Copied {label}";
+                RebuildFooter();
+            },
+            onBrowseGuardRepo: BrowseGuardRepoFolder,
+            onScanGuardRepo: () => _ = RunGuardRepoScanAsync(),
+            onInstallGuardHook: InstallGuardPreCommitHook,
+            onRunCloudDiff: target => _ = RunCloudBridgeDiffAsync(target),
+            onRunCloudPush: target => _ = RunCloudBridgePushAsync(target));
+    }
+
+    private void BrowseGuardRepoFolder()
+    {
+        using var dlg = new Forms.FolderBrowserDialog
+        {
+            Description = "Select a Git repository or folder to scan for leaked secrets",
+            UseDescriptionForTitle = true
+        };
+        _isPresentingDialog = true;
+        var ok = dlg.ShowDialog() == Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath);
+        _isPresentingDialog = false;
+        if (!ok) return;
+
+        _integrationsState.GuardRepoPath = dlg.SelectedPath;
+        _ = RunGuardRepoScanAsync();
+    }
+
+    private async Task RunGuardRepoScanAsync()
+    {
+        var path = _integrationsState.GuardRepoPath.Trim();
+        if (string.IsNullOrEmpty(path))
+        {
+            _integrationsState.GuardStatus = "Choose a repository or folder path first.";
+            RebuildMainContent();
+            return;
+        }
+        _integrationsState.IsScanningGuard = true;
+        _integrationsState.GuardStatus = "Scanning repository for leaked secrets…";
+        RebuildMainContent();
+        try
+        {
+            var report = await Task.Run(() => RepoSecretGuard.ScanPath(path));
+            _integrationsState.LastGuardReport = report;
+            _integrationsState.GuardStatus = report.HasLeaks
+                ? $"Found {report.Findings.Count} potential leak(s) across {report.ScannedFileCount} file(s) (previews redacted)."
+                : $"Clean: 0 secret leaks across {report.ScannedFileCount} file(s).";
+        }
+        catch (Exception ex)
+        {
+            _integrationsState.GuardStatus = $"Scan failed: {ex.Message}";
+        }
+        finally
+        {
+            _integrationsState.IsScanningGuard = false;
+            RebuildMainContent();
+        }
+    }
+
+    private void InstallGuardPreCommitHook()
+    {
+        var path = _integrationsState.GuardRepoPath.Trim();
+        if (string.IsNullOrEmpty(path))
+        {
+            _integrationsState.GuardStatus = "Select a Git repository path before installing the pre-commit hook.";
+            RebuildMainContent();
+            return;
+        }
+        var res = RepoSecretGuard.InstallPreCommitHook(path, force: false, preferredCliBinary: "nook-cli.exe");
+        _integrationsState.GuardStatus = res.Message;
+        if (res.Installed) _smartBanner = "Installed Nook pre-commit secret guard";
+        RebuildAll();
+    }
+
+    private async Task RunCloudBridgeDiffAsync(CloudBridgeTarget target)
+    {
+        _integrationsState.IsRunningCloudOp = true;
+        _integrationsState.CloudStatus = $"Running dry-run diff against {target.Provider.DisplayName()} ({target.Name})…";
+        RebuildMainContent();
+        try
+        {
+            var doc = new VaultDocument { Notes = ActiveNotes, QuickLaunchItems = _quickLaunchItems };
+            var vars = VaultStore.ResolveEnvironment(target.VaultFolder, doc)?.Variables ?? new Dictionary<string, string>();
+            var plan = await Task.Run(() => CloudSecretBridge.RunDiffAsync(target, vars));
+            _integrationsState.LastCloudDiffPlan = plan;
+            _integrationsState.CloudStatus = $"Dry-run diff complete for '{target.Name}': +{plan.AddedCount} added, ~{plan.ChangedCount} changed, {plan.UnchangedCount} unchanged, {plan.RemoteDriftCount} drift warning(s).";
+        }
+        catch (Exception ex)
+        {
+            var doc = new VaultDocument { Notes = ActiveNotes, QuickLaunchItems = _quickLaunchItems };
+            var vars = VaultStore.ResolveEnvironment(target.VaultFolder, doc)?.Variables ?? new Dictionary<string, string>();
+            var fallbackRemote = target.LastPushedFingerprints.Keys.Select(k => new RemoteCloudSecretInfo(k, target.LastPushedAt)).ToList();
+            _integrationsState.LastCloudDiffPlan = CloudSecretBridge.ComputeDiffPlan(target, vars, fallbackRemote);
+            _integrationsState.CloudStatus = $"Offline fingerprint preview shown ({target.Provider.CliBinaryName()} CLI unavailable: {ex.Message})";
+        }
+        finally
+        {
+            _integrationsState.IsRunningCloudOp = false;
+            RebuildMainContent();
+        }
+    }
+
+    private async Task RunCloudBridgePushAsync(CloudBridgeTarget target)
+    {
+        if (!_settings.Integrations.AllowCloudBridges)
+        {
+            _integrationsState.CloudStatus = "Enable Cloud & CI Secret Bridges first.";
+            RebuildMainContent();
+            return;
+        }
+
+        var isProd = CloudSecretBridge.IsProductionStage(target.Stage, target.ProviderEnvironment);
+        string? confirmProd = null;
+        if (isProd)
+        {
+            _isPresentingDialog = true;
+            confirmProd = WindowsPromptHelper.PromptText(
+                this,
+                "Confirm Production Cloud Push",
+                $"Target '{target.Name}' is a PRODUCTION stage ({target.Provider.DisplayName()}).\nType '{target.Name}' to confirm pushing secrets via stdin:",
+                string.Empty);
+            _isPresentingDialog = false;
+
+            var pre = CloudSecretBridge.ValidatePushPreconditions(target, apply: true, confirmProd);
+            if (!pre.CanExecutePush)
+            {
+                _integrationsState.CloudStatus = pre.BlockingReason ?? "Production push cancelled.";
+                RebuildMainContent();
+                return;
+            }
+        }
+        else
+        {
+            _isPresentingDialog = true;
+            var answer = System.Windows.MessageBox.Show(
+                this,
+                $"Push secrets from folder '{target.VaultFolder}' to {target.Provider.DisplayName()} target '{target.Name}' (stage: {target.Stage}) via stdin?",
+                "Confirm Cloud Secret Push",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            _isPresentingDialog = false;
+            if (answer != MessageBoxResult.Yes) return;
+        }
+
+        _integrationsState.IsRunningCloudOp = true;
+        _integrationsState.CloudStatus = $"Pushing secrets to {target.Provider.DisplayName()} ({target.Name}) via stdin…";
+        RebuildMainContent();
+        try
+        {
+            var doc = new VaultDocument { Notes = ActiveNotes, QuickLaunchItems = _quickLaunchItems };
+            var vars = VaultStore.ResolveEnvironment(target.VaultFolder, doc)?.Variables ?? new Dictionary<string, string>();
+            var res = await Task.Run(() => CloudSecretBridge.ExecutePushAsync(target, vars, apply: true, confirmProdTarget: confirmProd));
+            _integrationsState.LastCloudDiffPlan = res.Plan;
+            _integrationsState.CloudStatus = res.Message;
+            if (res.Succeeded && !res.WasDryRun && res.PushedKeyCount > 0)
+            {
+                _settingsStore.Save(_settings);
+                _smartBanner = $"☁ Pushed {res.PushedKeyCount} secret(s) to {target.Name}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _integrationsState.CloudStatus = $"Push failed: {ex.Message}";
+        }
+        finally
+        {
+            _integrationsState.IsRunningCloudOp = false;
+            RebuildAll();
+        }
     }
 
 }

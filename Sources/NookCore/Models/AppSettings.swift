@@ -72,6 +72,51 @@ public struct VaultProfile: Identifiable, Codable, Equatable, Hashable, Sendable
     }
 }
 
+/// Strictly opt-in integration settings (all external bridges disabled by default).
+public struct IntegrationSettings: Codable, Equatable, Sendable {
+    public var allowMcpServer: Bool
+    public var allowCredentialProxy: Bool
+    public var allowCloudBridges: Bool
+    public var allowedMcpFolders: [String]
+    public var pinnedProxyHosts: [String]
+    public var cloudTargets: [CloudBridgeTarget]
+
+    public init(
+        allowMcpServer: Bool = false,
+        allowCredentialProxy: Bool = false,
+        allowCloudBridges: Bool = false,
+        allowedMcpFolders: [String] = [],
+        pinnedProxyHosts: [String] = [],
+        cloudTargets: [CloudBridgeTarget] = []
+    ) {
+        self.allowMcpServer = allowMcpServer
+        self.allowCredentialProxy = allowCredentialProxy
+        self.allowCloudBridges = allowCloudBridges
+        self.allowedMcpFolders = allowedMcpFolders
+        self.pinnedProxyHosts = pinnedProxyHosts
+        self.cloudTargets = cloudTargets
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case allowMcpServer
+        case allowCredentialProxy
+        case allowCloudBridges
+        case allowedMcpFolders
+        case pinnedProxyHosts
+        case cloudTargets
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        allowMcpServer = try c.decodeIfPresent(Bool.self, forKey: .allowMcpServer) ?? false
+        allowCredentialProxy = try c.decodeIfPresent(Bool.self, forKey: .allowCredentialProxy) ?? false
+        allowCloudBridges = try c.decodeIfPresent(Bool.self, forKey: .allowCloudBridges) ?? false
+        allowedMcpFolders = try c.decodeIfPresent([String].self, forKey: .allowedMcpFolders) ?? []
+        pinnedProxyHosts = try c.decodeIfPresent([String].self, forKey: .pinnedProxyHosts) ?? []
+        cloudTargets = try c.decodeIfPresent([CloudBridgeTarget].self, forKey: .cloudTargets) ?? []
+    }
+}
+
 /// Non-secret application preferences stored in UserDefaults.
 public struct AppSettings: Codable, Equatable, Sendable {
     public static let appVersion = "1.1.0"
@@ -90,6 +135,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var activeProfileID: UUID?
     /// Honest backup state. A successful export is not a restore test.
     public var backupVerification: BackupVerificationState
+    /// Opt-in developer/AI/cloud integration preferences (all disabled by default).
+    public var integrations: IntegrationSettings
 
     enum CodingKeys: String, CodingKey {
         case theme
@@ -105,6 +152,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case vaultProfiles
         case activeProfileID
         case backupVerification
+        case integrations
     }
 
     public init(
@@ -120,7 +168,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         isQuickLaunchCollapsed: Bool = false,
         vaultProfiles: [VaultProfile] = [.defaultPrimary],
         activeProfileID: UUID? = VaultProfile.defaultPrimaryID,
-        backupVerification: BackupVerificationState = .notCreated
+        backupVerification: BackupVerificationState = .notCreated,
+        integrations: IntegrationSettings = IntegrationSettings()
     ) {
         self.theme = theme
         self.followSystemAppearance = followSystemAppearance
@@ -135,6 +184,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.vaultProfiles = vaultProfiles.isEmpty ? [.defaultPrimary] : vaultProfiles
         self.activeProfileID = activeProfileID ?? self.vaultProfiles.first?.id
         self.backupVerification = backupVerification
+        self.integrations = integrations
     }
 
     public init(from decoder: Decoder) throws {
@@ -158,6 +208,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             activeProfileID = vaultProfiles.first?.id
         }
         backupVerification = try container.decodeIfPresent(BackupVerificationState.self, forKey: .backupVerification) ?? .unknown
+        integrations = try container.decodeIfPresent(IntegrationSettings.self, forKey: .integrations) ?? IntegrationSettings()
     }
 
     /// Currently active Nook Pallet profile.

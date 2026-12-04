@@ -17,11 +17,10 @@ struct MainPanelView: View {
     @State private var isRenamingPallet = false
     @State private var renamePalletDraft = ""
     @State private var navigationRevealed = false
-    @State private var isCreatingFolder = false
     @State private var isCreatingFolderEmpty = false
 
     private enum ActiveSurface: Equatable {
-        case locked, settings, smartImport, securityHealth, workspace
+        case locked, settings, smartImport, securityHealth, integrations, workspace
     }
 
     private var activeSurface: ActiveSurface {
@@ -29,6 +28,7 @@ struct MainPanelView: View {
         if viewModel.isSettingsPresented { return .settings }
         if viewModel.isSmartImportPresented { return .smartImport }
         if viewModel.isSecurityHealthPresented { return .securityHealth }
+        if viewModel.isIntegrationsPresented { return .integrations }
         return .workspace
     }
 
@@ -62,7 +62,7 @@ struct MainPanelView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .animation(NookMotion.resolve(NookMotion.smooth, reduceMotion: reduceMotion), value: activeSurface)
 
-                if activeSurface == .workspace {
+                if activeSurface == .workspace && !viewModel.settings.isQuickLaunchCollapsed && (!viewModel.quickLaunchItems.isEmpty || viewModel.isQuickLaunchForceShown) {
                     VStack(spacing: 0) {
                         Divider()
                             .overlay(Color(pastel: palette.border).opacity(0.45))
@@ -155,10 +155,14 @@ struct MainPanelView: View {
     }
 
     private var topToolbar: some View {
-        HStack(spacing: 10) {
-            // App Badge + Top-Bar Vault Selector
-            HStack(spacing: 7) {
+        HStack(spacing: 12) {
+            // Left: Brand + Clean Vault Selector
+            HStack(spacing: 8) {
                 NookLogoView(palette: palette, size: 24)
+
+                Text("Nook")
+                    .font(.nook(size: 14.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color(pastel: palette.primaryInk))
 
                 Menu {
                     Section("Vaults") {
@@ -233,55 +237,47 @@ struct MainPanelView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Text(viewModel.activeProfile.icon)
                             .font(.system(size: 11.5))
                         Text(viewModel.activeProfile.name)
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .font(.nook(size: 12.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(Color(pastel: palette.primaryInk))
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundStyle(Color(pastel: palette.secondaryInk))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(Color(pastel: palette.idleCard), in: Capsule())
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+                    .background(Color(pastel: palette.idleCard), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
-                        Capsule().stroke(Color(pastel: palette.border).opacity(0.75), lineWidth: 0.9)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color(pastel: palette.border).opacity(0.65), lineWidth: 0.9)
                     )
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .accessibilityLabel("Active vault \(viewModel.activeProfile.name)")
-                .help("Vault selector — switch between isolated encrypted vaults & themes")
+                .help("Switch isolated encrypted vaults · Summon hotkey: \(viewModel.settings.summonShortcut.displayString)")
                 .popover(isPresented: $isCreatingPallet, arrowEdge: .bottom) {
                     newPalletPopover
                 }
                 .popover(isPresented: $isRenamingPallet, arrowEdge: .bottom) {
                     renamePalletPopover
                 }
-
-                Text(viewModel.settings.summonShortcut.displayString)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color(pastel: palette.secondaryInk))
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 2)
-                    .background(Color(pastel: palette.idleCard), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .stroke(Color(pastel: palette.border).opacity(0.6), lineWidth: 0.8)
-                    )
             }
 
-            // Search & Quick-Paste Field
-            HStack(spacing: 6) {
+            Spacer(minLength: 4)
+
+            // Center: Generous, Calm Search Bar
+            HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5, weight: isSearchFocused ? .semibold : .regular))
+                    .font(.system(size: 12, weight: isSearchFocused ? .semibold : .regular))
                     .foregroundStyle(Color(pastel: isSearchFocused ? palette.accent : palette.secondaryInk))
 
                 TextField(
-                    "Filter folders, notes, keys — press ⏎ to Quick-Paste…",
+                    "Search your vault…",
                     text: Binding(
                         get: { viewModel.searchQuery },
                         set: { viewModel.updateSearchQuery($0) }
@@ -289,7 +285,7 @@ struct MainPanelView: View {
                 )
                 .textFieldStyle(.plain)
                 .focused($isSearchFocused)
-                .font(.system(size: 12.5))
+                .font(.nook(size: 13))
                 .foregroundStyle(Color(pastel: palette.primaryInk))
                 .onSubmit {
                     let keepOpen = NSEvent.modifierFlags.contains(.shift)
@@ -322,15 +318,15 @@ struct MainPanelView: View {
                         viewModel.updateSearchQuery("")
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 12))
                             .foregroundStyle(Color(pastel: palette.secondaryInk).opacity(0.75))
                     }
                     .buttonStyle(.nookTactile)
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 11)
+            .frame(maxWidth: 440, minHeight: 34)
             .background(
                 Color(pastel: palette.secretRowBackground),
                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -340,89 +336,140 @@ struct MainPanelView: View {
             .animation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion), value: viewModel.quickPasteTargetSecret?.id)
             .disabled(viewModel.isLocked)
 
-            // Action Buttons
+            Spacer(minLength: 4)
+
+            // Right: Clean Essential Actions (Tools · Lock · Settings · Close)
             HStack(spacing: 6) {
-                NookProminentNoteButton(
-                    title: "New Note",
-                    shortcutHint: nil,
-                    palette: palette,
-                    fullWidth: false,
-                    minHeight: 32
-                ) {
-                    viewModel.createNewNoteInCurrentSection()
-                }
-                .disabled(viewModel.isLocked)
-
-                NookProminentFolderButton(
-                    title: "Folder",
-                    shortcutHint: nil,
-                    palette: palette,
-                    fullWidth: false,
-                    minHeight: 32
-                ) {
-                    isCreatingFolder = true
-                }
-                .disabled(viewModel.isLocked)
-                .popover(isPresented: $isCreatingFolder, arrowEdge: .bottom) {
-                    NewFolderPopoverView(
-                        palette: palette,
-                        existingFolders: viewModel.allFolderNames,
-                        onCreate: { name in
-                            viewModel.createFolder(named: name)
-                            isCreatingFolder = false
-                        },
-                        onCancel: {
-                            isCreatingFolder = false
-                        }
-                    )
-                }
-
-                Rectangle()
-                    .fill(Color(pastel: palette.border).opacity(0.65))
-                    .frame(width: 1, height: 20)
-                    .padding(.horizontal, 2)
-
-                // Labeled Tools Menu (keeps secondary tools accessible without crowding the header)
-                let isToolActive = viewModel.isSmartImportPresented || viewModel.isSecurityHealthPresented
+                let isToolActive = viewModel.isSmartImportPresented || viewModel.isSecurityHealthPresented || viewModel.isIntegrationsPresented
                 Menu {
-                    Button {
-                        viewModel.openSmartImport(mode: .paste)
-                    } label: {
-                        Label("Smart Credential Import (⌘⇧N)", systemImage: "sparkles")
-                    }
+                    Section("Vault Tools") {
+                        Button {
+                            viewModel.isIntegrationsPresented = false
+                            viewModel.openSmartImport(mode: .paste)
+                        } label: {
+                            Label("Smart Credential Import (⌘⇧N)", systemImage: "sparkles")
+                        }
 
-                    Button {
-                        viewModel.openSmartImport(mode: .directoryScan)
-                    } label: {
-                        Label("Scan Directory for Secrets (⌘⇧D)", systemImage: "folder.badge.gearshape")
-                    }
+                        Button {
+                            viewModel.isIntegrationsPresented = false
+                            viewModel.openSmartImport(mode: .directoryScan)
+                        } label: {
+                            Label("Scan Directory for Secrets (⌘⇧D)", systemImage: "folder.badge.gearshape")
+                        }
 
-                    Button {
-                        viewModel.openSmartImport(mode: .envDiff)
-                    } label: {
-                        Label("Compare Against Local .env…", systemImage: "arrow.left.arrow.right")
+                        Button {
+                            viewModel.isIntegrationsPresented = false
+                            viewModel.openSmartImport(mode: .envDiff)
+                        } label: {
+                            Label("Compare Against Local .env…", systemImage: "arrow.left.arrow.right")
+                        }
+
+                        Button {
+                            viewModel.isSettingsPresented = false
+                            viewModel.isSmartImportPresented = false
+                            viewModel.isIntegrationsPresented = false
+                            viewModel.isSecurityHealthPresented.toggle()
+                        } label: {
+                            Label("Security Health & Expiry Alerts", systemImage: "checkmark.shield")
+                        }
+
+                        Button {
+                            viewModel.isSettingsPresented = false
+                            viewModel.isSmartImportPresented = false
+                            viewModel.isSecurityHealthPresented = false
+                            viewModel.isIntegrationsPresented.toggle()
+                        } label: {
+                            Label("Integrations & Bridges (MCP · Proxy · Cloud)…", systemImage: "point.3.connected.trianglepath.dotted")
+                        }
                     }
 
                     Divider()
 
+                    Menu("Pastel Theme (\(viewModel.effectiveTheme.displayName))") {
+                        Section("Light Pastels") {
+                            ForEach(PastelTheme.lightThemes) { theme in
+                                Button {
+                                    viewModel.updateTheme(theme)
+                                } label: {
+                                    if viewModel.effectiveTheme == theme {
+                                        Label(theme.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(theme.displayName)
+                                    }
+                                }
+                            }
+                        }
+                        Section("Dark Pastels") {
+                            ForEach(PastelTheme.darkThemes) { theme in
+                                Button {
+                                    viewModel.updateTheme(theme)
+                                } label: {
+                                    if viewModel.effectiveTheme == theme {
+                                        Label(theme.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(theme.displayName)
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            viewModel.toggleLightDarkTheme()
+                        } label: {
+                            Label(
+                                viewModel.effectiveTheme.isDark ? "Switch to Light Pastel" : "Switch to Dark Pastel",
+                                systemImage: viewModel.effectiveTheme.isDark ? "sun.max.fill" : "moon.fill"
+                            )
+                        }
+                        Button {
+                            viewModel.updateSettings { $0.followSystemAppearance.toggle() }
+                        } label: {
+                            if viewModel.settings.followSystemAppearance {
+                                Label("Follow macOS Light / Dark", systemImage: "checkmark")
+                            } else {
+                                Text("Follow macOS Light / Dark")
+                            }
+                        }
+                    }
+
                     Button {
-                        viewModel.isSettingsPresented = false
-                        viewModel.isSmartImportPresented = false
-                        viewModel.isSecurityHealthPresented.toggle()
+                        withAnimation(NookMotion.resolve(NookMotion.bouncy, reduceMotion: reduceMotion)) {
+                            viewModel.isPanelPinned.toggle()
+                        }
                     } label: {
-                        Label("Security Health & Expiry Alerts", systemImage: "checkmark.shield")
+                        Label(
+                            viewModel.isPanelPinned ? "Unpin Window from Top" : "Pin Window on Top",
+                            systemImage: viewModel.isPanelPinned ? "pin.slash" : "pin"
+                        )
+                    }
+
+                    Button {
+                        withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
+                            let currentlyShowing = !viewModel.settings.isQuickLaunchCollapsed && (!viewModel.quickLaunchItems.isEmpty || viewModel.isQuickLaunchForceShown)
+                            if currentlyShowing {
+                                viewModel.updateSettings { $0.isQuickLaunchCollapsed = true }
+                                viewModel.isQuickLaunchForceShown = false
+                            } else {
+                                viewModel.updateSettings { $0.isQuickLaunchCollapsed = false }
+                                viewModel.isQuickLaunchForceShown = true
+                            }
+                        }
+                    } label: {
+                        let currentlyShowing = !viewModel.settings.isQuickLaunchCollapsed && (!viewModel.quickLaunchItems.isEmpty || viewModel.isQuickLaunchForceShown)
+                        Label(
+                            currentlyShowing ? "Hide Quick Launch Bar" : "Show Quick Launch Bar",
+                            systemImage: "bolt.horizontal"
+                        )
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "wrench.and.screwdriver")
-                            .font(.system(size: 11, weight: .semibold))
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 12.5, weight: .medium))
                         Text("Tools")
                             .font(.nook(size: 12, weight: .semibold))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .bold))
                     }
                     .foregroundStyle(Color(pastel: isToolActive ? palette.accent : palette.primaryInk))
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 10)
                     .frame(minHeight: 32)
                     .background(
                         Color(pastel: isToolActive ? palette.accentSoft : palette.idleCard),
@@ -436,100 +483,27 @@ struct MainPanelView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .disabled(viewModel.isLocked)
-                .accessibilityLabel("Vault tools")
-                .help("Smart Import (⌘⇧N), Scan Directory (⌘⇧D), .env Diff & Security Health")
-
-                // Quick Pastel Palette Menu (Light + Dark Pastels + Auto System Mode)
-                Menu {
-                    Section("Light Pastels") {
-                        ForEach(PastelTheme.lightThemes) { theme in
-                            Button {
-                                viewModel.updateTheme(theme)
-                            } label: {
-                                if viewModel.effectiveTheme == theme {
-                                    Label(theme.displayName, systemImage: "checkmark")
-                                } else {
-                                    Text(theme.displayName)
-                                }
-                            }
-                        }
-                    }
-
-                    Section("Dark Pastels") {
-                        ForEach(PastelTheme.darkThemes) { theme in
-                            Button {
-                                viewModel.updateTheme(theme)
-                            } label: {
-                                if viewModel.effectiveTheme == theme {
-                                    Label(theme.displayName, systemImage: "checkmark")
-                                } else {
-                                    Text(theme.displayName)
-                                }
-                            }
-                        }
-                    }
-
-                    Divider()
-
-                    Button {
-                        viewModel.toggleLightDarkTheme()
-                    } label: {
-                        Label(
-                            viewModel.effectiveTheme.isDark ? "Switch to Light Pastel" : "Switch to Dark Pastel",
-                            systemImage: viewModel.effectiveTheme.isDark ? "sun.max.fill" : "moon.fill"
-                        )
-                    }
-
-                    Button {
-                        viewModel.updateSettings { $0.followSystemAppearance.toggle() }
-                    } label: {
-                        if viewModel.settings.followSystemAppearance {
-                            Label("Follow macOS Light / Dark", systemImage: "checkmark")
-                        } else {
-                            Text("Follow macOS Light / Dark")
-                        }
-                    }
-                } label: {
-                    Circle()
-                        .fill(Color(pastel: viewModel.effectiveTheme.palette.swatch))
-                        .overlay(Circle().stroke(Color(pastel: palette.accent).opacity(0.6), lineWidth: 1.2))
-                        .frame(width: 18, height: 18)
-                        .frame(width: 32, height: 32)
-                        .background(Color(pastel: palette.idleCard), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .accessibilityLabel("Switch pastel theme")
-                .help("Switch light/dark pastel theme")
-
-                Button {
-                    withAnimation(NookMotion.resolve(NookMotion.bouncy, reduceMotion: reduceMotion)) {
-                        viewModel.isPanelPinned.toggle()
-                    }
-                } label: {
-                    Image(systemName: viewModel.isPanelPinned ? "pin.fill" : "pin")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color(pastel: viewModel.isPanelPinned ? palette.accent : palette.secondaryInk))
-                        .rotationEffect(.degrees(viewModel.isPanelPinned ? -18 : 0))
-                        .frame(width: 32, height: 32)
-                        .background(
-                            Color(pastel: viewModel.isPanelPinned ? palette.accentSoft : palette.idleCard),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                }
-                .buttonStyle(.nookTactile)
-                .accessibilityLabel(viewModel.isPanelPinned ? "Unpin panel" : "Pin panel")
-                .help(viewModel.isPanelPinned ? "Unpin panel (auto-hides on outside click)" : "Pin panel on top")
+                .accessibilityLabel("Vault tools and view options")
+                .help("Import, Scan, Security Health, Themes & View Options")
 
                 if viewModel.isLockAvailable && !viewModel.isLocked {
                     Button {
                         viewModel.lockNow()
                     } label: {
-                        Image(systemName: "lock")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color(pastel: palette.secondaryInk))
-                            .frame(width: 32, height: 32)
-                            .background(Color(pastel: palette.idleCard), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        HStack(spacing: 5) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("Lock")
+                                .font(.nook(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(Color(pastel: palette.primaryInk))
+                        .padding(.horizontal, 11)
+                        .frame(minHeight: 32)
+                        .background(Color(pastel: palette.idleCard), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color(pastel: palette.border).opacity(0.75), lineWidth: 0.9)
+                        )
                     }
                     .buttonStyle(.nookTactile)
                     .accessibilityLabel("Lock vault")
@@ -540,23 +514,23 @@ struct MainPanelView: View {
                     viewModel.isSettingsPresented.toggle()
                 } label: {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Color(pastel: viewModel.isSettingsPresented ? palette.accent : palette.secondaryInk))
                         .rotationEffect(.degrees(viewModel.isSettingsPresented ? 45 : 0))
                         .animation(NookMotion.resolve(NookMotion.smooth, reduceMotion: reduceMotion), value: viewModel.isSettingsPresented)
                         .frame(width: 32, height: 32)
                         .background(
-                            Color(pastel: viewModel.isSettingsPresented ? palette.accentSoft : palette.idleCard),
+                            viewModel.isSettingsPresented ? Color(pastel: palette.accentSoft) : Color.clear,
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
                 }
                 .buttonStyle(.nookTactile)
                 .accessibilityLabel("Settings")
-                .help("Hotkey, Backups, CLI & Preferences (⌘,)")
+                .help("Preferences, Security & Backups (⌘,)")
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color(pastel: palette.secondaryInk))
                         .frame(width: 32, height: 32)
                 }
@@ -565,7 +539,7 @@ struct MainPanelView: View {
                 .help("Hide Nook (Esc)")
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(Color(pastel: palette.headerBackground))
     }
@@ -595,18 +569,22 @@ struct MainPanelView: View {
             case .securityHealth:
                 SecurityHealthOverlayView(viewModel: viewModel)
                     .transition(surfaceTransition)
+            case .integrations:
+                IntegrationsOverlayView(viewModel: viewModel)
+                    .transition(surfaceTransition)
             case .workspace:
                 GeometryReader { geo in
                     let layout = WorkspaceColumnLayout.forWidth(geo.size.width)
+                    let railVisible = layout == .threeColumn || (layout == .listAndDetail && navigationRevealed)
                     HStack(spacing: 0) {
-                        if layout == .threeColumn || (layout == .listAndDetail && navigationRevealed) {
+                        if railVisible {
                             VaultNavigationRail(viewModel: viewModel)
-                                .frame(width: 188)
-                            Divider().overlay(Color(pastel: palette.border).opacity(0.6))
+                                .frame(width: 196)
+                            Divider().overlay(Color(pastel: palette.border).opacity(0.55))
                         }
                         if layout != .singlePane || !viewModel.narrowShowsDetail {
-                            VaultItemList(viewModel: viewModel)
-                                .frame(width: layout == .singlePane ? nil : 240)
+                            VaultItemList(viewModel: viewModel, showCompactCreateButtons: !railVisible)
+                                .frame(width: layout == .singlePane ? nil : 264)
                                 .frame(maxWidth: layout == .singlePane ? .infinity : nil)
                         }
                         if layout != .singlePane || viewModel.narrowShowsDetail {
@@ -707,90 +685,112 @@ struct MainPanelView: View {
                 removal: .opacity.combined(with: .offset(y: -4))
             )
 
-        return HStack(spacing: 8) {
-            Text(viewModel.savePhase.label)
-                .font(.nook(size: 12, weight: .semibold))
-                .foregroundStyle(Color(pastel: palette.primaryInk))
-                .accessibilityLabel("Save status \(viewModel.savePhase.label)")
-            if let detail = viewModel.savePhase.detail {
-                Text(detail)
-                    .font(.nook(size: 11))
-                    .foregroundStyle(Color(pastel: palette.secondaryInk))
-                    .lineLimit(1)
+        let saveIcon: String = {
+            switch viewModel.savePhase {
+            case .saved: return "checkmark.circle"
+            case .saving: return "arrow.trianglehead.2.clockwise"
+            case .unsaved: return "circle.dotted"
+            case .paused, .failed: return "exclamationmark.triangle"
             }
-            Text(viewModel.isLocked ? "Locked" : "Vault unlocked")
-                .font(.nook(size: 11))
-                .foregroundStyle(Color(pastel: palette.secondaryInk))
-                .accessibilityLabel(viewModel.isLocked ? "Vault is locked" : "Vault is unlocked")
-            Spacer(minLength: 8)
+        }()
+
+        return HStack(spacing: 10) {
+            // Left: calm vault state indicator
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(viewModel.isLocked ? Color(pastel: palette.secondaryInk) : Color(red: 0.22, green: 0.68, blue: 0.44))
+                    .frame(width: 7, height: 7)
+                Text(viewModel.isLocked ? "Vault locked" : "Vault unlocked")
+                    .font(.nook(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color(pastel: palette.primaryInk))
+                    .accessibilityLabel(viewModel.isLocked ? "Vault is locked" : "Vault is unlocked")
+                Text("·")
+                    .foregroundStyle(Color(pastel: palette.secondaryInk))
+                Text(viewModel.protectionMode == .passphrase ? "Zero-Key" : "AES-256")
+                    .font(.nook(size: 11.5))
+                    .foregroundStyle(Color(pastel: palette.secondaryInk))
+                    .help(
+                        viewModel.protectionMode == .passphrase
+                            ? "Zero-key AES-256-GCM encryption (\(viewModel.currentVaultHeader?.effectiveKDF == .argon2id ? "Argon2id" : "PBKDF2") master password)"
+                            : "AES-256-GCM encryption protected by device-only Keychain"
+                    )
+
+                if !viewModel.isLocked && !viewModel.quickLaunchItems.isEmpty && viewModel.settings.isQuickLaunchCollapsed {
+                    Button {
+                        withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
+                            viewModel.updateSettings { $0.isQuickLaunchCollapsed = false }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "bolt.horizontal.fill")
+                                .font(.system(size: 9))
+                            Text("Quick (\(viewModel.quickLaunchItems.count))")
+                                .font(.nook(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(Color(pastel: palette.accent))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color(pastel: palette.accentSoft), in: Capsule())
+                    }
+                    .buttonStyle(.nookTactile)
+                    .accessibilityLabel("Show Quick Launch bar")
+                }
+            }
+
+            Spacer(minLength: 12)
+
+            // Center: strictly transient feedback only (completely calm when idle)
             Group {
-                if let error = viewModel.vaultError {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.red)
-                        .lineLimit(1)
-                        .id(footerBannerID)
-                        .transition(bannerTransition)
-                } else if let toast = viewModel.clipboardManager.statusBanner {
+                if let toast = viewModel.clipboardManager.statusBanner {
                     Label(toast, systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.nook(size: 11.5, weight: .medium))
                         .foregroundStyle(Color(pastel: palette.accent))
                         .id(footerBannerID)
                         .transition(bannerTransition)
                 } else if let smartMsg = viewModel.smartSortBanner {
                     HStack(spacing: 6) {
                         Label(smartMsg, systemImage: "sparkles")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.nook(size: 11.5, weight: .medium))
                             .foregroundStyle(Color(pastel: palette.accent))
+                            .lineLimit(1)
                         if viewModel.hasSmartSortUndo {
                             Button("Undo") {
                                 viewModel.undoLastSmartSort()
                             }
                             .buttonStyle(.nookTactile)
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.nook(size: 11, weight: .semibold))
                             .foregroundStyle(Color(pastel: palette.primaryInk))
                             .padding(.horizontal, 7)
-                            .padding(.vertical, 1.5)
+                            .padding(.vertical, 2)
                             .background(Color(pastel: palette.accentSoft), in: Capsule())
                         }
                     }
                     .id(footerBannerID)
                     .transition(bannerTransition)
-                } else {
-                    Text("⌘N Note  ·  ⌘⇧F Folder  ·  ⏎ Quick-Paste  ·  ⌘1–9 Launch  ·  Esc Hide")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(pastel: palette.secondaryInk))
-                        .id(footerBannerID)
-                        .transition(bannerTransition)
                 }
             }
             .animation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion), value: footerBannerID)
 
-            Spacer()
+            Spacer(minLength: 12)
 
-            HStack(spacing: 10) {
-                Label(
-                    viewModel.protectionMode == .passphrase ? "Zero-Key" : "AES-256",
-                    systemImage: "lock.shield.fill"
-                )
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color(pastel: palette.accent).opacity(0.9))
-                .help(
-                    viewModel.protectionMode == .passphrase
-                        ? "Zero-key AES-256-GCM encryption (\(viewModel.currentVaultHeader?.effectiveKDF == .argon2id ? "Argon2id" : "PBKDF2") master password)"
-                        : "AES-256-GCM encryption protected by device-only Keychain"
-                )
-
-                Text("\(viewModel.activeNotes.count) \(viewModel.activeNotes.count == 1 ? "note" : "notes")")
-                    .font(.system(size: 11))
+            // Right: honest save status
+            HStack(spacing: 5) {
+                Image(systemName: saveIcon)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(
+                        viewModel.savePhase == .saved
+                            ? Color(pastel: palette.secondaryInk)
+                            : Color(pastel: palette.accent)
+                    )
+                Text(viewModel.savePhase.label)
+                    .font(.nook(size: 11.5, weight: .medium))
                     .foregroundStyle(Color(pastel: palette.secondaryInk))
-                    .contentTransition(.numericText())
-                    .animation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion), value: viewModel.activeNotes.count)
+                    .accessibilityLabel("Save status \(viewModel.savePhase.label)")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(Color(pastel: palette.headerBackground).opacity(0.85))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .background(Color(pastel: palette.headerBackground).opacity(0.92))
     }
 
     private var hiddenShortcutTriggers: some View {
@@ -803,7 +803,8 @@ struct MainPanelView: View {
             .keyboardShortcut("n", modifiers: .command)
             Button("") {
                 if !viewModel.isLocked {
-                    isCreatingFolder = true
+                    navigationRevealed = true
+                    viewModel.isNewFolderPopoverPresented = true
                 }
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])

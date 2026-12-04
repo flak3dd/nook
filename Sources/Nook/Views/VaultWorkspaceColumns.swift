@@ -115,7 +115,7 @@ struct NookProminentNoteButton: View {
     let shortcutHint: String?
     let palette: PastelPalette
     var fullWidth: Bool = false
-    var minHeight: CGFloat = 32
+    var minHeight: CGFloat = 34
     let action: () -> Void
 
     var body: some View {
@@ -124,45 +124,29 @@ struct NookProminentNoteButton: View {
                 Image(systemName: "plus")
                     .font(.system(size: 12, weight: .bold))
                 Text(title)
-                    .font(.nook(size: 12.5, weight: .bold, design: .rounded))
+                    .font(.nook(size: 12.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                 if fullWidth {
                     Spacer(minLength: 4)
                 }
                 if let shortcutHint {
                     Text(shortcutHint)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(
-                            Color.nookOnAccent(for: palette).opacity(palette.isDark ? 0.14 : 0.2),
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        )
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .opacity(0.85)
                 }
             }
             .foregroundStyle(Color.nookOnAccent(for: palette))
-            .padding(.horizontal, fullWidth ? 11 : 12)
+            .padding(.horizontal, 12)
             .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: minHeight, alignment: fullWidth ? .leading : .center)
             .background(
-                LinearGradient(
-                    colors: [
-                        Color(pastel: palette.accent),
-                        Color(pastel: palette.accent).opacity(0.88)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
+                Color(pastel: palette.accent),
                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.white.opacity(palette.isDark ? 0.16 : 0.22), lineWidth: 0.9)
-            )
             .shadow(
-                color: Color(pastel: palette.accent).opacity(palette.isDark ? 0.34 : 0.28),
-                radius: 6,
+                color: Color(pastel: palette.accent).opacity(palette.isDark ? 0.24 : 0.18),
+                radius: 4,
                 x: 0,
-                y: 2
+                y: 1.5
             )
         }
         .buttonStyle(.nookTactile)
@@ -171,7 +155,7 @@ struct NookProminentNoteButton: View {
     }
 }
 
-/// Prominent accent-outlined CTA for creating a new folder.
+/// Clean accent-tinted CTA for creating a new folder.
 struct NookProminentFolderButton: View {
     let title: String
     let shortcutHint: String?
@@ -184,7 +168,7 @@ struct NookProminentFolderButton: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: "folder.badge.plus")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 12, weight: .semibold))
                 Text(title)
                     .font(.nook(size: 12.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
@@ -193,18 +177,12 @@ struct NookProminentFolderButton: View {
                 }
                 if let shortcutHint {
                     Text(shortcutHint)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .opacity(0.82)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(
-                            Color(pastel: palette.accent).opacity(palette.isDark ? 0.16 : 0.12),
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        )
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .opacity(0.75)
                 }
             }
             .foregroundStyle(Color(pastel: palette.accent))
-            .padding(.horizontal, fullWidth ? 11 : 11)
+            .padding(.horizontal, 12)
             .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: minHeight, alignment: fullWidth ? .leading : .center)
             .background(
                 Color(pastel: palette.accentSoft),
@@ -212,13 +190,7 @@ struct NookProminentFolderButton: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color(pastel: palette.accent).opacity(palette.isDark ? 0.65 : 0.55), lineWidth: 1.3)
-            )
-            .shadow(
-                color: Color(pastel: palette.accent).opacity(palette.isDark ? 0.18 : 0.10),
-                radius: 3,
-                x: 0,
-                y: 1
+                    .stroke(Color(pastel: palette.accent).opacity(palette.isDark ? 0.45 : 0.35), lineWidth: 1)
             )
         }
         .buttonStyle(.nookTactile)
@@ -227,14 +199,11 @@ struct NookProminentFolderButton: View {
     }
 }
 
-/// Left rail: prominent creation controls, All items, Favorites, folders (with drag-and-drop & full actions) and Trash.
+/// Calm left navigation rail: single home for + New Note / + New Folder, VAULT sections, FOLDERS with drag-and-drop, and Trash.
 struct VaultNavigationRail: View {
     @Bindable var viewModel: VaultViewModel
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isCreatingFolderPrimary = false
-    @State private var isCreatingFolderHeader = false
-    @State private var isCreatingFolderEmpty = false
     @State private var renamingFolder: String?
     @State private var renameDraft = ""
     @State private var dropTargetedDestination: VaultNavigation?
@@ -242,8 +211,8 @@ struct VaultNavigationRail: View {
     private var palette: PastelPalette { viewModel.palette }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            // Prominent primary creation controls pinned at the top of the rail
+        VStack(alignment: .leading, spacing: 4) {
+            // Single unmistakable home for New Note & New Folder
             VStack(spacing: 6) {
                 NookProminentNoteButton(
                     title: "New Note",
@@ -263,28 +232,32 @@ struct VaultNavigationRail: View {
                     fullWidth: true,
                     minHeight: 33
                 ) {
-                    isCreatingFolderPrimary = true
+                    viewModel.isNewFolderPopoverPresented = true
                 }
                 .disabled(viewModel.isLocked)
-                .popover(isPresented: $isCreatingFolderPrimary, arrowEdge: .trailing) {
+                .popover(
+                    isPresented: Binding(
+                        get: { viewModel.isNewFolderPopoverPresented },
+                        set: { viewModel.isNewFolderPopoverPresented = $0 }
+                    ),
+                    arrowEdge: .trailing
+                ) {
                     NewFolderPopoverView(
                         palette: palette,
                         existingFolders: viewModel.allFolderNames,
                         onCreate: { name in
                             viewModel.createFolder(named: name)
-                            isCreatingFolderPrimary = false
+                            viewModel.isNewFolderPopoverPresented = false
                         },
                         onCancel: {
-                            isCreatingFolderPrimary = false
+                            viewModel.isNewFolderPopoverPresented = false
                         }
                     )
                 }
             }
-            .padding(.bottom, 4)
+            .padding(.bottom, 10)
 
-            Divider()
-                .overlay(Color(pastel: palette.border).opacity(0.55))
-                .padding(.bottom, 2)
+            sectionHeader("VAULT")
 
             railButton("All items", systemImage: "tray.full", count: viewModel.activeNotes.count, navigation: .all)
                 .dropDestination(for: String.self) { items, _ in
@@ -293,102 +266,24 @@ struct VaultNavigationRail: View {
                     updateDropTarget(targeted ? .all : nil, matching: .all)
                 }
 
-            railButton("Favorites", systemImage: "pin", count: viewModel.activeNotes.filter(\.isPinned).count, navigation: .favorites)
+            railButton("Favorites", systemImage: "star", count: viewModel.activeNotes.filter(\.isPinned).count, navigation: .favorites)
                 .dropDestination(for: String.self) { items, _ in
                     handleDrop(items, destination: .favorites)
                 } isTargeted: { targeted in
                     updateDropTarget(targeted ? .favorites : nil, matching: .favorites)
                 }
 
-            HStack(spacing: 6) {
-                Text("Folders")
-                    .font(.nook(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(pastel: palette.secondaryInk))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button {
-                    isCreatingFolderHeader = true
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("Add")
-                            .font(.nook(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(Color(pastel: palette.accent))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color(pastel: palette.accentSoft), in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .stroke(Color(pastel: palette.accent).opacity(0.45), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.nookTactile)
-                .disabled(viewModel.isLocked)
-                .nookControl("Add folder", hint: "Creates a new folder in this vault")
-                .help("New Folder (⌘⇧F)")
-                .popover(isPresented: $isCreatingFolderHeader, arrowEdge: .trailing) {
-                    NewFolderPopoverView(
-                        palette: palette,
-                        existingFolders: viewModel.allFolderNames,
-                        onCreate: { name in
-                            viewModel.createFolder(named: name)
-                            isCreatingFolderHeader = false
-                        },
-                        onCancel: {
-                            isCreatingFolderHeader = false
-                        }
-                    )
-                }
-            }
-            .padding(.top, 6)
-            .padding(.horizontal, 2)
+            sectionHeader("FOLDERS")
+                .padding(.top, 10)
 
-            ScrollView {
+            ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 2) {
                     if viewModel.allFolderNames.isEmpty {
-                        Button {
-                            isCreatingFolderEmpty = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "folder.badge.plus")
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text("Add your first folder")
-                                    .font(.nook(size: 12, weight: .medium))
-                            }
-                            .foregroundStyle(Color(pastel: palette.accent))
-                            .frame(maxWidth: .infinity, minHeight: 34, alignment: .center)
-                            .padding(.horizontal, 8)
-                            .background(
-                                Color(pastel: palette.accentSoft).opacity(0.45),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(
-                                        Color(pastel: palette.accent).opacity(0.5),
-                                        style: StrokeStyle(lineWidth: 1.1, dash: [4, 3])
-                                    )
-                            )
-                        }
-                        .buttonStyle(.nookTactile)
-                        .disabled(viewModel.isLocked)
-                        .nookControl("Add your first folder", hint: "Creates a new folder in this vault")
-                        .padding(.top, 4)
-                        .popover(isPresented: $isCreatingFolderEmpty, arrowEdge: .trailing) {
-                            NewFolderPopoverView(
-                                palette: palette,
-                                existingFolders: viewModel.allFolderNames,
-                                onCreate: { name in
-                                    viewModel.createFolder(named: name)
-                                    isCreatingFolderEmpty = false
-                                },
-                                onCancel: {
-                                    isCreatingFolderEmpty = false
-                                }
-                            )
-                        }
+                        Text("No folders yet")
+                            .font(.nook(size: 12))
+                            .foregroundStyle(Color(pastel: palette.secondaryInk).opacity(0.8))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
                     } else {
                         ForEach(viewModel.allFolderNames, id: \.self) { folder in
                             folderRailRow(folder)
@@ -398,6 +293,11 @@ struct VaultNavigationRail: View {
             }
 
             Spacer(minLength: 0)
+
+            Divider()
+                .overlay(Color(pastel: palette.border).opacity(0.45))
+                .padding(.vertical, 4)
+
             railButton("Trash", systemImage: "trash", count: viewModel.trashedNotes.count, navigation: .trash)
                 .dropDestination(for: String.self) { items, _ in
                     handleDrop(items, destination: .trash)
@@ -405,11 +305,22 @@ struct VaultNavigationRail: View {
                     updateDropTarget(targeted ? .trash : nil, matching: .trash)
                 }
         }
-        .padding(9)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 12)
         .frame(maxHeight: .infinity)
         .background(Color(pastel: palette.sidebarBackground))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Vault navigation")
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10.5, weight: .semibold))
+            .tracking(0.7)
+            .foregroundStyle(Color(pastel: palette.secondaryInk))
+            .padding(.horizontal, 10)
+            .padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder
@@ -447,11 +358,11 @@ struct VaultNavigationRail: View {
                 .accessibilityLabel("Save folder name")
             }
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
             .background(Color(pastel: palette.secretRowBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Color(pastel: palette.accent), lineWidth: 1.3)
+                    .stroke(Color(pastel: palette.accent), lineWidth: 1.2)
             )
         } else {
             railButton(folder, systemImage: "folder", count: folderCount, navigation: nav)
@@ -528,20 +439,24 @@ struct VaultNavigationRail: View {
                 viewModel.selectedNoteID = viewModel.listedNotes.first?.id
             }
         } label: {
-            HStack(spacing: 6) {
-                Label(title, systemImage: systemImage)
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(Color(pastel: selected || isDropTargeted ? palette.accent : palette.secondaryInk))
+                    .frame(width: 16)
+                Text(title)
                     .font(.nook(size: 13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(Color(pastel: selected || isDropTargeted ? palette.accent : palette.primaryInk))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let count, count > 0 {
                     Text("\(count)")
-                        .font(.nook(size: 11, weight: .semibold))
+                        .font(.nook(size: 11.5, weight: .medium))
                         .foregroundStyle(Color(pastel: selected ? palette.accent : palette.secondaryInk))
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
             .background(
                 isDropTargeted
                     ? Color(pastel: palette.accentSoft)
@@ -552,7 +467,7 @@ struct VaultNavigationRail: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(
                         isDropTargeted ? Color(pastel: palette.accent) : Color.clear,
-                        lineWidth: 1.4
+                        lineWidth: 1.3
                     )
             )
         }
@@ -595,20 +510,30 @@ struct VaultNavigationRail: View {
     }
 }
 
-/// Middle column: rich sortable, filterable, draggable item cards for the active navigation section.
+/// Calm middle column: clean header with unified Sort & Filter menu, breathable borderless-idle cards, and compact create fallback only when rail is hidden.
 struct VaultItemList: View {
     @Bindable var viewModel: VaultViewModel
+    var showCompactCreateButtons: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selectionNamespace
+    @State private var isCreatingFolderCompact = false
     @State private var isCreatingFolderEmpty = false
 
     private var palette: PastelPalette { viewModel.palette }
 
-    private var showFolderChipOnCards: Bool {
+    private var showFolderInSubtitle: Bool {
         switch viewModel.navigation {
         case .all, .favorites: return true
         case .folder, .trash: return false
+        }
+    }
+
+    private var sortLabel: String {
+        switch viewModel.listSortOrder {
+        case .updatedDescending: return "Last modified"
+        case .titleAscending: return "Title A–Z"
+        case .category: return "Category"
         }
     }
 
@@ -616,110 +541,56 @@ struct VaultItemList: View {
         let reusedSet = viewModel.reusedSecretIDs
 
         VStack(spacing: 0) {
-            // Section header with count, sort menu / Empty Trash, and quick + Note button
+            // Single clean header row
             HStack(spacing: 6) {
                 Text(heading)
-                    .font(.nook(size: 13, weight: .semibold))
+                    .font(.nook(size: 14, weight: .bold, design: .rounded))
                     .foregroundStyle(Color(pastel: palette.primaryInk))
                     .lineLimit(1)
-                Text("\(viewModel.listedNotes.count)")
-                    .font(.nook(size: 11, weight: .semibold))
-                    .foregroundStyle(Color(pastel: palette.secondaryInk))
-                    .contentTransition(.numericText())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color(pastel: palette.idleCard), in: Capsule())
-                    .accessibilityLabel("\(viewModel.listedNotes.count) items")
 
                 Spacer(minLength: 4)
 
                 if viewModel.navigation == .trash {
                     if !viewModel.trashedNotes.isEmpty {
-                        Button {
+                        Button("Empty Trash") {
                             viewModel.requestEmptyTrashConfirmation()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "trash.slash")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text("Empty")
-                                    .font(.nook(size: 11, weight: .semibold))
-                            }
-                            .foregroundStyle(palette.isDark ? Color(red: 1.0, green: 0.62, blue: 0.66) : Color(red: 0.76, green: 0.18, blue: 0.24))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                (palette.isDark ? Color(red: 0.76, green: 0.18, blue: 0.24).opacity(0.28) : Color(red: 0.99, green: 0.87, blue: 0.89)),
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
                         }
                         .buttonStyle(.nookTactile)
+                        .font(.nook(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.isDark ? Color(red: 1.0, green: 0.62, blue: 0.66) : Color(red: 0.72, green: 0.14, blue: 0.20))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            palette.isDark ? Color(red: 0.76, green: 0.18, blue: 0.24).opacity(0.24) : Color(red: 0.99, green: 0.89, blue: 0.91),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
                         .disabled(viewModel.isLocked)
                         .nookControl("Empty Trash", hint: "Permanently deletes all items in Trash after confirmation")
                     }
                 } else {
+                    // Unified Sort & Filter menu (replaces extra row of filter chips)
                     Menu {
-                        ForEach(NoteListSortOrder.allCases) { order in
-                            Button {
-                                withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
-                                    viewModel.listSortOrder = order
-                                }
-                            } label: {
-                                if viewModel.listSortOrder == order {
-                                    Label(order.displayName, systemImage: "checkmark")
-                                } else {
-                                    Text(order.displayName)
+                        Section("Sort by") {
+                            ForEach(NoteListSortOrder.allCases) { order in
+                                Button {
+                                    withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
+                                        viewModel.listSortOrder = order
+                                    }
+                                } label: {
+                                    if viewModel.listSortOrder == order {
+                                        Label(order.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(order.displayName)
+                                    }
                                 }
                             }
                         }
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color(pastel: viewModel.listSortOrder == .updatedDescending ? palette.secondaryInk : palette.accent))
-                            .frame(width: 28, height: 28)
-                            .background(
-                                Color(pastel: viewModel.listSortOrder == .updatedDescending ? palette.idleCard : palette.accentSoft),
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .accessibilityLabel("Sort items")
-                    .help("Sort: \(viewModel.listSortOrder.displayName)")
 
-                    Button {
-                        viewModel.createNewNoteInCurrentSection()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10.5, weight: .bold))
-                            Text("Note")
-                                .font(.nook(size: 11.5, weight: .bold))
-                        }
-                        .foregroundStyle(Color.nookOnAccent(for: palette))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            Color(pastel: palette.accent),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                    }
-                    .buttonStyle(.nookTactile)
-                    .disabled(viewModel.isLocked)
-                    .nookControl("New Note", hint: "Creates a new note in \(heading)")
-                    .help("New Note in \(heading) (⌘N)")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+                        Divider()
 
-            // Quick filter chips (All / 2FA / Expiring / Reused)
-            if viewModel.navigation != .trash {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(NoteListFilter.allCases) { filter in
-                            let count = viewModel.sectionFilterCount(filter)
-                            let isActive = viewModel.listFilter == filter
-                            if filter == .all || isActive || count > 0 {
+                        Section("Filter") {
+                            ForEach(NoteListFilter.allCases) { filter in
+                                let count = viewModel.sectionFilterCount(filter)
                                 Button {
                                     withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
                                         viewModel.listFilter = filter
@@ -728,59 +599,117 @@ struct VaultItemList: View {
                                         }
                                     }
                                 } label: {
-                                    HStack(spacing: 3.5) {
-                                        Text(filter.displayName)
-                                            .font(.nook(size: 11, weight: isActive ? .semibold : .medium))
-                                        if filter != .all && count > 0 {
-                                            Text("\(count)")
-                                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                        }
+                                    let title = filter == .all ? "All items" : "\(filter.displayName) (\(count))"
+                                    if viewModel.listFilter == filter {
+                                        Label(title, systemImage: "checkmark")
+                                    } else {
+                                        Text(title)
                                     }
-                                    .foregroundStyle(
-                                        isActive
-                                            ? Color.nookOnAccent(for: palette)
-                                            : Color(pastel: palette.secondaryInk)
-                                    )
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3.5)
-                                    .background(
-                                        Color(pastel: isActive ? palette.accent : palette.idleCard),
-                                        in: Capsule()
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(
-                                                Color(pastel: isActive ? palette.accent : palette.border).opacity(0.65),
-                                                lineWidth: 0.9
-                                            )
-                                    )
                                 }
-                                .buttonStyle(.nookTactile)
-                                .accessibilityLabel("Filter \(filter.displayName)")
-                                .accessibilityAddTraits(isActive ? .isSelected : [])
                             }
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(sortLabel)
+                                .font(.nook(size: 11.5, weight: .medium))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .foregroundStyle(Color(pastel: viewModel.listFilter != .all ? palette.accent : palette.secondaryInk))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(
+                            viewModel.listFilter != .all ? Color(pastel: palette.accentSoft) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 7)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .accessibilityLabel("Sort and filter items")
+                    .help("Sort (\(sortLabel)) & filter items")
+
+                    // Only shown when left rail is collapsed on narrow windows
+                    if showCompactCreateButtons {
+                        Button {
+                            viewModel.createNewNoteInCurrentSection()
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(Color.nookOnAccent(for: palette))
+                                .frame(width: 28, height: 28)
+                                .background(Color(pastel: palette.accent), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.nookTactile)
+                        .disabled(viewModel.isLocked)
+                        .nookControl("New Note", hint: "Creates a new note in \(heading)")
+                        .help("New Note (⌘N)")
+
+                        Button {
+                            isCreatingFolderCompact = true
+                        } label: {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color(pastel: palette.accent))
+                                .frame(width: 28, height: 28)
+                                .background(Color(pastel: palette.accentSoft), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.nookTactile)
+                        .disabled(viewModel.isLocked)
+                        .nookControl("New Folder", hint: "Creates a new folder")
+                        .help("New Folder (⌘⇧F)")
+                        .popover(isPresented: $isCreatingFolderCompact, arrowEdge: .bottom) {
+                            NewFolderPopoverView(
+                                palette: palette,
+                                existingFolders: viewModel.allFolderNames,
+                                onCreate: { name in
+                                    viewModel.createFolder(named: name)
+                                    isCreatingFolderCompact = false
+                                },
+                                onCancel: {
+                                    isCreatingFolderCompact = false
+                                }
+                            )
+                        }
+                    }
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
 
-            Divider()
-                .overlay(Color(pastel: palette.border).opacity(0.45))
+            // Active filter dismissal pill (only visible when a filter is active)
+            if viewModel.navigation != .trash && viewModel.listFilter != .all {
+                HStack(spacing: 6) {
+                    Text("Filtered: \(viewModel.listFilter.displayName)")
+                        .font(.nook(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(pastel: palette.accent))
+                    Spacer()
+                    Button {
+                        withAnimation(NookMotion.resolve(NookMotion.snappy, reduceMotion: reduceMotion)) {
+                            viewModel.listFilter = .all
+                        }
+                    } label: {
+                        Label("Clear", systemImage: "xmark")
+                            .font(.nook(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Color(pastel: palette.secondaryInk))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 7)
+            }
 
             if viewModel.listedNotes.isEmpty {
                 emptyListState
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 4) {
                         ForEach(viewModel.listedNotes) { note in
                             let hasReused = viewModel.noteHasReusedSecret(note, reusedSet: reusedSet)
                             let hasTOTP = note.secrets.contains { TOTPGenerator.configuration(for: $0) != nil }
                             VaultNoteCardRow(
                                 note: note,
                                 isSelected: note.id == viewModel.selectedNoteID,
-                                showFolderChip: showFolderChipOnCards,
+                                showFolderInSubtitle: showFolderInSubtitle,
                                 hasReusedSecret: hasReused,
                                 hasTOTP: hasTOTP,
                                 urgentExpiry: note.urgentExpiryState(),
@@ -820,12 +749,13 @@ struct VaultItemList: View {
                             .draggable(note.id.uuidString)
                         }
                     }
-                    .padding(9)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
                     .animation(NookMotion.resolve(NookMotion.smooth, reduceMotion: reduceMotion), value: viewModel.selectedNoteID)
                 }
             }
         }
-        .background(Color(pastel: palette.editorBackground).opacity(0.35))
+        .background(Color(pastel: palette.windowBackground))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Matching items")
     }
@@ -837,15 +767,15 @@ struct VaultItemList: View {
                     .font(.system(size: 20))
                     .foregroundStyle(Color(pastel: palette.secondaryInk).opacity(0.6))
                 Text("Trash is empty")
-                    .font(.nook(size: 14.5, weight: .semibold))
+                    .font(.nook(size: 14, weight: .semibold))
                     .foregroundStyle(Color(pastel: palette.primaryInk))
-                Text("Deleted items remain recoverable here for 30 days.")
+                Text("Deleted items remain recoverable for 30 days.")
                     .font(.nook(size: 12))
                     .foregroundStyle(Color(pastel: palette.secondaryInk))
                     .multilineTextAlignment(.center)
             } else if viewModel.listFilter != .all {
-                Text("No \(viewModel.listFilter.displayName.lowercased()) items here")
-                    .font(.nook(size: 14.5, weight: .semibold))
+                Text("No \(viewModel.listFilter.displayName.lowercased()) items")
+                    .font(.nook(size: 14, weight: .semibold))
                     .foregroundStyle(Color(pastel: palette.primaryInk))
                 Button("Show All Items") {
                     viewModel.listFilter = .all
@@ -858,8 +788,8 @@ struct VaultItemList: View {
                 .background(Color(pastel: palette.accentSoft), in: Capsule())
                 .nookControl("Show All Items", hint: "Clears the active item filter")
             } else if !viewModel.searchQuery.isEmpty {
-                Text("No items match this search")
-                    .font(.nook(size: 14.5, weight: .semibold))
+                Text("No matching items")
+                    .font(.nook(size: 14, weight: .semibold))
                     .foregroundStyle(Color(pastel: palette.primaryInk))
                 Text("Try a different title, folder or label.")
                     .font(.nook(size: 12))
@@ -875,53 +805,55 @@ struct VaultItemList: View {
                     .nookControl("Clear search", hint: "Shows every item in this section")
             } else {
                 Text("No items yet")
-                    .font(.nook(size: 15, weight: .semibold))
+                    .font(.nook(size: 14.5, weight: .semibold))
                     .foregroundStyle(Color(pastel: palette.primaryInk))
-                Text("Start with a note or organize with a new folder.")
+                Text("Create a note or folder to get started.")
                     .font(.nook(size: 12))
                     .foregroundStyle(Color(pastel: palette.secondaryInk))
                     .multilineTextAlignment(.center)
-                VStack(spacing: 7) {
-                    NookProminentNoteButton(
-                        title: "New Note",
-                        shortcutHint: nil,
-                        palette: palette,
-                        fullWidth: true,
-                        minHeight: 34
-                    ) {
-                        viewModel.createNewNoteInCurrentSection()
-                    }
-                    .disabled(viewModel.isLocked)
-
-                    NookProminentFolderButton(
-                        title: "New Folder",
-                        shortcutHint: nil,
-                        palette: palette,
-                        fullWidth: true,
-                        minHeight: 32
-                    ) {
-                        isCreatingFolderEmpty = true
-                    }
-                    .disabled(viewModel.isLocked)
-                    .popover(isPresented: $isCreatingFolderEmpty, arrowEdge: .bottom) {
-                        NewFolderPopoverView(
+                if showCompactCreateButtons {
+                    VStack(spacing: 7) {
+                        NookProminentNoteButton(
+                            title: "New Note",
+                            shortcutHint: nil,
                             palette: palette,
-                            existingFolders: viewModel.allFolderNames,
-                            onCreate: { name in
-                                viewModel.createFolder(named: name)
-                                isCreatingFolderEmpty = false
-                            },
-                            onCancel: {
-                                isCreatingFolderEmpty = false
-                            }
-                        )
+                            fullWidth: true,
+                            minHeight: 34
+                        ) {
+                            viewModel.createNewNoteInCurrentSection()
+                        }
+                        .disabled(viewModel.isLocked)
+
+                        NookProminentFolderButton(
+                            title: "New Folder",
+                            shortcutHint: nil,
+                            palette: palette,
+                            fullWidth: true,
+                            minHeight: 32
+                        ) {
+                            isCreatingFolderEmpty = true
+                        }
+                        .disabled(viewModel.isLocked)
+                        .popover(isPresented: $isCreatingFolderEmpty, arrowEdge: .bottom) {
+                            NewFolderPopoverView(
+                                palette: palette,
+                                existingFolders: viewModel.allFolderNames,
+                                onCreate: { name in
+                                    viewModel.createFolder(named: name)
+                                    isCreatingFolderEmpty = false
+                                },
+                                onCancel: {
+                                    isCreatingFolderEmpty = false
+                                }
+                            )
+                        }
                     }
+                    .frame(maxWidth: 180)
+                    .padding(.top, 2)
                 }
-                .frame(maxWidth: 185)
-                .padding(.top, 2)
             }
         }
-        .padding(16)
+        .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -935,11 +867,11 @@ struct VaultItemList: View {
     }
 }
 
-/// Rich, scannable note card used inside `VaultItemList` with category stripe, 2FA/pin/hygiene badges, and full context menu.
+/// Calm, breathable note card inspired by the workspace redesign: rounded category icon, clean 2-line hierarchy, relative timestamp, borderless idle state.
 private struct VaultNoteCardRow: View {
     let note: NoteItem
     let isSelected: Bool
-    let showFolderChip: Bool
+    let showFolderInSubtitle: Bool
     let hasReusedSecret: Bool
     let hasTOTP: Bool
     let urgentExpiry: SecretExpiryState?
@@ -963,132 +895,119 @@ private struct VaultNoteCardRow: View {
         return trimmed.isEmpty ? "Untitled Note" : trimmed
     }
 
+    private var subtitleLine: String {
+        var parts: [String] = []
+        if showFolderInSubtitle, let folder = note.normalizedFolder {
+            parts.append(folder)
+        }
+        parts.append(note.category.displayName)
+        if !note.secrets.isEmpty {
+            parts.append("\(note.secrets.count) \(note.secrets.count == 1 ? "secret" : "secrets")")
+        }
+        return parts.joined(separator: " / ")
+    }
+
+    private var relativeUpdatedLabel: String {
+        let interval = max(0, Date().timeIntervalSince(note.updatedAt))
+        if interval < 60 { return "now" }
+        if interval < 3600 { return "\(Int(interval / 60))m ago" }
+        if interval < 86400 { return "\(Int(interval / 3600))h ago" }
+        if interval < 86400 * 7 { return "\(Int(interval / 86400))d ago" }
+        let df = DateFormatter()
+        df.dateFormat = "MMM d"
+        return df.string(from: note.updatedAt)
+    }
+
     var body: some View {
         Button(action: onSelect) {
-            HStack(alignment: .top, spacing: 8) {
-                Capsule()
-                    .fill(Color(pastel: note.category.pastelStyle.dot))
-                    .frame(width: 3.5)
-                    .padding(.vertical, 2)
+            HStack(spacing: 10) {
+                // Soft rounded category icon badge
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(
+                            palette.isDark
+                                ? Color(pastel: note.category.pastelStyle.dot).opacity(0.22)
+                                : Color(pastel: note.category.pastelStyle.badgeBackground)
+                        )
+                    Image(systemName: note.category.systemImage)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(pastel: note.category.pastelStyle.dot))
+                }
+                .frame(width: 30, height: 30)
 
-                VStack(alignment: .leading, spacing: 3.5) {
-                    HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 5) {
                         Text(displayTitle)
                             .font(.nook(size: 13, weight: .semibold))
-                            .foregroundStyle(Color(pastel: palette.primaryInk))
+                            .foregroundStyle(Color(pastel: isSelected ? palette.accent : palette.primaryInk))
+                            .lineLimit(1)
+
+                        if note.isPinned {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Color(pastel: palette.accent))
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Text(relativeUpdatedLabel)
+                            .font(.nook(size: 11))
+                            .foregroundStyle(Color(pastel: palette.secondaryInk))
+                            .lineLimit(1)
+                    }
+
+                    HStack(spacing: 5) {
+                        Text(subtitleLine)
+                            .font(.nook(size: 11.5))
+                            .foregroundStyle(Color(pastel: palette.secondaryInk))
                             .lineLimit(1)
 
                         Spacer(minLength: 2)
 
                         if hasTOTP {
                             Text("2FA")
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
                                 .foregroundStyle(Color(pastel: palette.accent))
-                                .padding(.horizontal, 4.5)
+                                .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Color(pastel: palette.accentSoft), in: Capsule())
                         }
 
-                        if note.isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(Color(pastel: palette.accent))
+                        if let expiry = urgentExpiry {
+                            let isExpired: Bool = {
+                                if case .expired = expiry { return true }
+                                return false
+                            }()
+                            Text(expiry.badgeLabel)
+                                .font(.nook(size: 9.5, weight: .semibold))
+                                .foregroundStyle(
+                                    palette.isDark
+                                        ? (isExpired ? Color(red: 1.0, green: 0.62, blue: 0.66) : Color(red: 1.0, green: 0.82, blue: 0.50))
+                                        : (isExpired ? Color(red: 0.72, green: 0.14, blue: 0.20) : Color(red: 0.62, green: 0.34, blue: 0.04))
+                                )
                         }
-                    }
 
-                    HStack(spacing: 5) {
-                        Text(note.category.displayName)
-                            .font(.nook(size: 11, weight: .medium))
-
-                        if !note.secrets.isEmpty {
-                            let populated = note.secrets.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
-                            Text("·")
-                            if populated == note.secrets.count {
-                                Text("\(note.secrets.count) \(note.secrets.count == 1 ? "secret" : "secrets")")
-                                    .font(.nook(size: 11))
-                            } else {
-                                Text("\(populated)/\(note.secrets.count) filled")
-                                    .font(.nook(size: 11))
-                            }
-                        } else if note.mode == .credentialPaste {
-                            Text("·")
-                            Text("Credential Paste")
-                                .font(.nook(size: 11))
-                        }
-                    }
-                    .foregroundStyle(Color(pastel: palette.secondaryInk))
-                    .lineLimit(1)
-
-                    if (showFolderChip && note.normalizedFolder != nil) || urgentExpiry != nil || hasReusedSecret {
-                        HStack(spacing: 4) {
-                            if showFolderChip, let folder = note.normalizedFolder {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "folder")
-                                        .font(.system(size: 8.5, weight: .semibold))
-                                    Text(folder)
-                                        .font(.nook(size: 9.5, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(Color(pastel: palette.secondaryInk))
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(Color(pastel: palette.headerBackground), in: Capsule())
-                            }
-
-                            if let expiry = urgentExpiry {
-                                let isExpired: Bool = {
-                                    if case .expired = expiry { return true }
-                                    return false
-                                }()
-                                Text(expiry.badgeLabel)
-                                    .font(.nook(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(
-                                        palette.isDark
-                                            ? (isExpired ? Color(red: 1.0, green: 0.62, blue: 0.66) : Color(red: 1.0, green: 0.82, blue: 0.50))
-                                            : (isExpired ? Color(red: 0.72, green: 0.14, blue: 0.20) : Color(red: 0.62, green: 0.34, blue: 0.04))
-                                    )
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 1.5)
-                                    .background(
-                                        palette.isDark
-                                            ? (isExpired ? Color(red: 0.76, green: 0.18, blue: 0.24).opacity(0.32) : Color(red: 0.72, green: 0.42, blue: 0.08).opacity(0.32))
-                                            : (isExpired ? Color(red: 0.99, green: 0.87, blue: 0.89) : Color(red: 0.99, green: 0.93, blue: 0.82)),
-                                        in: Capsule()
-                                    )
-                            }
-
-                            if hasReusedSecret {
-                                Text("Reused")
-                                    .font(.nook(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(
-                                        palette.isDark
-                                            ? Color(red: 0.85, green: 0.71, blue: 0.98)
-                                            : Color(red: 0.48, green: 0.20, blue: 0.60)
-                                    )
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 1.5)
-                                    .background(
-                                        palette.isDark
-                                            ? Color(red: 0.58, green: 0.30, blue: 0.68).opacity(0.32)
-                                            : Color(red: 0.93, green: 0.87, blue: 0.98),
-                                        in: Capsule()
-                                    )
-                            }
+                        if hasReusedSecret {
+                            Text("Reused")
+                                .font(.nook(size: 9.5, weight: .semibold))
+                                .foregroundStyle(
+                                    palette.isDark
+                                        ? Color(red: 0.85, green: 0.71, blue: 0.98)
+                                        : Color(red: 0.48, green: 0.20, blue: 0.60)
+                                )
                         }
                     }
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
             .background {
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(
-                            Color(pastel: isHovered && !isSelected ? palette.accentSoft : palette.idleCard)
-                                .opacity(isHovered && !isSelected ? 0.52 : 1.0)
-                        )
-
+                ZStack {
+                    if isHovered && !isSelected {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(pastel: palette.accentSoft).opacity(0.42))
+                    }
                     if isSelected {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(Color(pastel: palette.selectedCard))
@@ -1096,20 +1015,6 @@ private struct VaultNoteCardRow: View {
                     }
                 }
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(
-                        Color(pastel: isSelected ? palette.accent : palette.border)
-                            .opacity(isSelected ? 0.6 : (isHovered ? 0.85 : 0.48)),
-                        lineWidth: isSelected ? 1.25 : 1.0
-                    )
-            )
-            .shadow(
-                color: Color(pastel: palette.accent).opacity(isSelected ? (palette.isDark ? 0.16 : 0.08) : 0),
-                radius: isSelected ? 5 : 0,
-                x: 0,
-                y: isSelected ? 2 : 0
-            )
         }
         .buttonStyle(.nookCard)
         .animation(NookMotion.resolve(NookMotion.gentle, reduceMotion: reduceMotion), value: isHovered)
@@ -1123,7 +1028,7 @@ private struct VaultNoteCardRow: View {
                 Divider()
                 Button("Delete Permanently", role: .destructive, action: onDelete)
             } else {
-                Button(note.isPinned ? "Unpin Note" : "Pin to Top", action: onTogglePin)
+                Button(note.isPinned ? "Remove from Favorites" : "Add to Favorites", action: onTogglePin)
                 Menu("Move to Folder") {
                     if note.normalizedFolder != nil {
                         Button("Remove from Folder") { onMoveToFolder(nil) }

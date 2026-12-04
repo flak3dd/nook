@@ -320,4 +320,63 @@ public sealed class PortableLifecycleReadOnlyTests
             Assert.Equal(UsbEjectOutcomeKind.UnsupportedPlatform, result.Kind);
         }
     }
+
+    [Fact]
+    public void ReadOnlyPortableMode_AllowsSchemaPreviewDryRunScanAndCloudDiff_WhileBlockingCloudPush()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"nook-ro-integ-{Guid.NewGuid():N}");
+        try
+        {
+            var ws = new PortableWorkspace(root);
+            var (_, initSession) = ws.InitializeNewPortableVault("synthetic-passphrase", pbkdf2Iterations: 1_000, kdf: VaultKdfAlgorithm.Pbkdf2);
+            initSession.Dispose();
+
+            var before = SnapshotDirectory(ws.DataDirectory);
+            var roStore = ws.CreateVaultStore(readOnly: true);
+            var unlocked = roStore.UnlockWithPassphrase("synthetic-passphrase");
+            using (unlocked.Session)
+            {
+                // 1. Schema-only MCP works in read-only mode and returns zero secret values
+                var mcp = new Nook.Core.Services.BlindMcpServer(unlocked.Document);
+                var itemsJson = mcp.HandleJsonRpcLine("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nook_list_items","arguments":{}}}""");
+                Assert.NotNull(itemsJson);
+                Assert.DoesNotContain("portable-argon2id-aes256", itemsJson, StringComparison.Ordinal);
+
+                // 2. Template DryRun masks secret values without disk writes
+                var dry = Nook.Core.Services.TemplateInjectionEngine.DryRun(
+                    "S={{ nook://Welcome to Nook Portable/Sample Secret }}",
+                    unlocked.Document);
+                Assert.True(dry.IsComplete);
+                Assert.DoesNotContain("portable-argon2id-aes256", dry.RenderedText, StringComparison.Ordinal);
+
+                // 3. Cloud dry-run diff allowed, while cloud push is strictly blocked in read-only mode
+                var target = new Nook.Core.Services.CloudBridgeTarget
+                {
+                    Name = "portable-prod",
+                    Provider = Nook.Core.Services.CloudProviderKind.Cloudflare,
+                    VaultFolder = "Welcome to Nook Portable",
+                    Stage = "prod"
+                };
+                var vars = VaultStore.ResolveEnvironment("Welcome to Nook Portable", unlocked.Document)?.Variables
+                    ?? new Dictionary<string, string>();
+                var plan = Nook.Core.Services.CloudSecretBridge.ComputeDiffPlan(target, vars, []);
+                Assert.True(plan.AddedCount > 0);
+
+                var pushCheck = Nook.Core.Services.CloudSecretBridge.ValidatePushPreconditions(
+                    target,
+                    apply: true,
+                    confirmProdTarget: "portable-prod",
+                    isReadOnly: true);
+                Assert.False(pushCheck.CanExecutePush);
+                Assert.Contains("read-only", pushCheck.BlockingReason ?? "", StringComparison.OrdinalIgnoreCase);
+
+                // Disk remained 100% untouched
+                Assert.Equal(before, SnapshotDirectory(ws.DataDirectory));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }

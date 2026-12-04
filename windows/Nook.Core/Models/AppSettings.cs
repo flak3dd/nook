@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Nook.Core.Services;
 
 namespace Nook.Core.Models;
 
@@ -109,9 +110,44 @@ public static class BackupVerificationStateExtensions
     };
 }
 
+/// <summary>
+/// Opt-in integration settings for Developer/AI-Agent workflows (MCP server, host-pinned proxy, Cloud/CI bridges).
+/// Every capability starts OFF by default for defense-in-depth.
+/// </summary>
+public sealed class IntegrationSettings
+{
+    private List<string> _allowedMcpFolders = [];
+    private List<string> _pinnedProxyHosts = [];
+    private List<CloudBridgeTarget> _cloudTargets = [];
+
+    public bool AllowMcpServer { get; set; }
+    public bool AllowCredentialProxy { get; set; }
+    public bool AllowCloudBridges { get; set; }
+
+    public List<string> AllowedMcpFolders
+    {
+        get => _allowedMcpFolders;
+        set => _allowedMcpFolders = value ?? [];
+    }
+
+    public List<string> PinnedProxyHosts
+    {
+        get => _pinnedProxyHosts;
+        set => _pinnedProxyHosts = value ?? [];
+    }
+
+    public List<CloudBridgeTarget> CloudTargets
+    {
+        get => _cloudTargets;
+        set => _cloudTargets = value ?? [];
+    }
+}
+
 public sealed class AppSettings
 {
     public const string AppVersion = "1.1.0";
+
+    private IntegrationSettings _integrations = new();
 
     public PastelTheme Theme { get; set; } = PastelTheme.Sakura;
     public bool FollowSystemAppearance { get; set; }
@@ -128,6 +164,12 @@ public sealed class AppSettings
 
     [JsonPropertyName("backupVerification")]
     public BackupVerificationState BackupVerification { get; set; } = BackupVerificationState.NotCreated;
+
+    public IntegrationSettings Integrations
+    {
+        get => _integrations;
+        set => _integrations = value ?? new IntegrationSettings();
+    }
 
     public VaultProfile EnsureActiveProfile()
     {

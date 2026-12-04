@@ -29,6 +29,7 @@ extension VaultViewModel {
         isSettingsPresented = false
         isSmartImportPresented = false
         isSecurityHealthPresented = false
+        isIntegrationsPresented = false
         isRecordingHotKey = false
         probeTask?.cancel()
         isPanelVisible = false

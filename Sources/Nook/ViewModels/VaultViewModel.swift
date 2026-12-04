@@ -39,6 +39,7 @@ public final class VaultViewModel {
     public var isSettingsPresented: Bool = false
     public var isSmartImportPresented: Bool = false
     public var isSecurityHealthPresented: Bool = false
+    public var isIntegrationsPresented: Bool = false
     public var isViewingTrash: Bool = false
     public var isSystemDarkMode: Bool = false
     public var smartImportMode: SmartImportMode = .paste
@@ -80,6 +81,8 @@ public final class VaultViewModel {
     public var isQuickPastePickerPresented: Bool = false
     public var quickPastePickerKeepOpen: Bool = false
     public var isConflictSheetPresented: Bool = false
+    public var isNewFolderPopoverPresented: Bool = false
+    public var isQuickLaunchForceShown: Bool = false
     public var diskConflictSummary: VaultDiskConflictSummary?
     public var lastBackupVerificationResult: BackupVerificationResult?
     public var narrowShowsDetail = false
@@ -830,6 +833,7 @@ public final class VaultViewModel {
         isSettingsPresented = false
         isSmartImportPresented = false
         isSecurityHealthPresented = false
+        isIntegrationsPresented = false
 
         let targetFolder: String?
         switch navigation {
@@ -857,6 +861,7 @@ public final class VaultViewModel {
         isSettingsPresented = false
         isSmartImportPresented = false
         isSecurityHealthPresented = false
+        isIntegrationsPresented = false
         isViewingTrash = false
         navigation = .folder(trimmed)
         collapsedFolders.remove(trimmed)
@@ -1595,6 +1600,7 @@ public final class VaultViewModel {
         isSettingsPresented = false
         isSmartImportPresented = false
         isSecurityHealthPresented = false
+        isIntegrationsPresented = false
         stopVaultFileWatcher()
         sessionKey?.wipe()
         sessionKey = nil
@@ -1968,6 +1974,7 @@ public final class VaultViewModel {
         isSmartImportPresented = false
         isSettingsPresented = false
         isSecurityHealthPresented = false
+        isIntegrationsPresented = false
         searchQuery = ""
         selectedNoteID = note.id
         captureSecretBaselines()

@@ -32,11 +32,157 @@ internal static class SharedVaultUiBuilders
         return new SolidColorBrush(MediaColor.FromArgb(a, c.R, c.G, c.B));
     }
 
-    public static void AddMenuItem(WpfContextMenu menu, string header, Action onClick)
+    public static void AddMenuItem(ItemsControl parent, string header, Action onClick, bool isEnabled = true)
     {
-        var item = new System.Windows.Controls.MenuItem { Header = header };
+        var item = new System.Windows.Controls.MenuItem { Header = header, IsEnabled = isEnabled };
         item.Click += (_, _) => onClick();
-        menu.Items.Add(item);
+        parent.Items.Add(item);
+    }
+
+    public static void AddMenuHeader(ItemsControl parent, string header)
+    {
+        var item = new System.Windows.Controls.MenuItem
+        {
+            Header = header,
+            IsEnabled = false,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 10.5
+        };
+        parent.Items.Add(item);
+    }
+
+    public static string FormatRelativeTime(DateTimeOffset timestamp, DateTimeOffset? now = null)
+    {
+        var span = (now ?? DateTimeOffset.UtcNow) - timestamp;
+        if (span.TotalSeconds < 60) return "now";
+        if (span.TotalMinutes < 60) return $"{(int)span.TotalMinutes}m ago";
+        if (span.TotalHours < 24) return $"{(int)span.TotalHours}h ago";
+        if (span.TotalDays < 7) return $"{(int)span.TotalDays}d ago";
+        return timestamp.ToLocalTime().ToString("MMM d");
+    }
+
+    public static string CategoryIconGlyph(NoteCategory category) => category switch
+    {
+        NoteCategory.Login => "🔑",
+        NoteCategory.ApiKey => "⚡",
+        NoteCategory.Secret => "🔒",
+        NoteCategory.Server => "🖥",
+        NoteCategory.Finance => "💳",
+        _ => "📄"
+    };
+
+    public static WpfButton MakeCalmButton(
+        string label,
+        PastelColor bg,
+        PastelColor fg,
+        PastelColor hoverBgColor,
+        Action onClick,
+        bool enabled = true,
+        string? tooltip = null,
+        Thickness? padding = null,
+        double minHeight = 30,
+        double minWidth = 30,
+        double fontSize = 11.5,
+        PastelColor? border = null)
+    {
+        var baseBg = MediaColor.FromArgb(bg.A, bg.R, bg.G, bg.B);
+        var hoverBg = MediaColor.FromArgb(hoverBgColor.A, hoverBgColor.R, hoverBgColor.G, hoverBgColor.B);
+        var pressedBg = ShiftBrightness(hoverBg, 0.94);
+        var hasBorder = border.HasValue;
+        var baseBorder = hasBorder
+            ? MediaColor.FromArgb((byte)Math.Clamp((int)Math.Round(border!.Value.A * 0.7), 0, 255), border.Value.R, border.Value.G, border.Value.B)
+            : MediaColor.FromArgb(0, 0, 0, 0);
+        var hoverBorder = hasBorder
+            ? MediaColor.FromArgb(border!.Value.A, border.Value.R, border.Value.G, border.Value.B)
+            : MediaColor.FromArgb(0, 0, 0, 0);
+
+        var bgBrush = new SolidColorBrush(baseBg);
+        var borderBrush = new SolidColorBrush(baseBorder);
+
+        var template = new ControlTemplate(typeof(WpfButton));
+        var chrome = new FrameworkElementFactory(typeof(Border));
+        chrome.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        chrome.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(System.Windows.Controls.Control.BackgroundProperty));
+        chrome.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(System.Windows.Controls.Control.BorderBrushProperty));
+        chrome.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(System.Windows.Controls.Control.BorderThicknessProperty));
+        chrome.SetValue(Border.PaddingProperty, new TemplateBindingExtension(System.Windows.Controls.Control.PaddingProperty));
+        chrome.SetValue(Border.SnapsToDevicePixelsProperty, true);
+
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, System.Windows.HorizontalAlignment.Center);
+        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, System.Windows.VerticalAlignment.Center);
+        chrome.AppendChild(presenter);
+        template.VisualTree = chrome;
+
+        var btn = new WpfButton
+        {
+            Content = label,
+            Background = bgBrush,
+            Foreground = BrushOf(fg),
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(hasBorder ? 1 : 0),
+            Padding = padding ?? new Thickness(9, 4, 9, 4),
+            Margin = new Thickness(2, 0, 2, 0),
+            FontSize = fontSize,
+            FontWeight = FontWeights.SemiBold,
+            IsEnabled = enabled,
+            Opacity = enabled ? 1.0 : 0.48,
+            ToolTip = tooltip,
+            MinHeight = minHeight,
+            MinWidth = minWidth,
+            Cursor = WpfCursors.Hand,
+            Template = template
+        };
+        System.Windows.Automation.AutomationProperties.SetName(btn, string.IsNullOrWhiteSpace(tooltip) ? label : tooltip);
+
+        btn.MouseEnter += (_, _) =>
+        {
+            if (!btn.IsEnabled) return;
+            bgBrush.Color = hoverBg;
+            borderBrush.Color = hoverBorder;
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            bgBrush.Color = baseBg;
+            borderBrush.Color = baseBorder;
+        };
+        btn.PreviewMouseLeftButtonDown += (_, _) =>
+        {
+            if (!btn.IsEnabled) return;
+            bgBrush.Color = pressedBg;
+        };
+        btn.PreviewMouseLeftButtonUp += (_, _) =>
+        {
+            if (!btn.IsEnabled) return;
+            bgBrush.Color = btn.IsMouseOver ? hoverBg : baseBg;
+        };
+        btn.IsEnabledChanged += (_, _) => { btn.Opacity = btn.IsEnabled ? 1.0 : 0.48; };
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
+    public static System.Windows.Controls.MenuItem BuildNoteExportSubMenu(
+        NoteItem note,
+        bool isReadOnly,
+        Action<NoteItem, NoteExportFormat, bool> onExportFile,
+        Action<NoteItem, NoteExportFormat, bool> onCopyExport)
+    {
+        var exportMenu = new System.Windows.Controls.MenuItem { Header = "⤴ Export / Copy Note" };
+        if (!isReadOnly)
+        {
+            AddMenuItem(exportMenu, "Export as Markdown (.md)…", () => onExportFile(note, NoteExportFormat.Markdown, false));
+            AddMenuItem(exportMenu, "Export as Plain Text (.txt)…", () => onExportFile(note, NoteExportFormat.PlainText, false));
+            if (note.Secrets.Count > 0)
+            {
+                exportMenu.Items.Add(new Separator());
+                AddMenuItem(exportMenu, "Export Redacted Markdown (.md)…", () => onExportFile(note, NoteExportFormat.Markdown, true));
+                AddMenuItem(exportMenu, "Export Redacted Plain Text (.txt)…", () => onExportFile(note, NoteExportFormat.PlainText, true));
+            }
+            exportMenu.Items.Add(new Separator());
+        }
+        AddMenuItem(exportMenu, "Copy as Markdown", () => onCopyExport(note, NoteExportFormat.Markdown, false));
+        AddMenuItem(exportMenu, "Copy as Plain Text", () => onCopyExport(note, NoteExportFormat.PlainText, false));
+        return exportMenu;
     }
 
     public static UIElement BuildSecurityDurationControls(PastelPalette palette, AppSettings settings, Action save, bool canEdit)
@@ -616,123 +762,166 @@ internal static class SharedVaultUiBuilders
         Action onSelect,
         WpfContextMenu contextMenu)
     {
+        var idleBg = MediaColor.FromArgb(0, 0, 0, 0);
+        var hoverBg = MediaColor.FromArgb(
+            (byte)Math.Clamp((int)Math.Round(p.AccentSoft.A * 0.45), 0, 255),
+            p.AccentSoft.R,
+            p.AccentSoft.G,
+            p.AccentSoft.B);
+        var selectedBg = MediaColor.FromArgb(p.SelectedCard.A, p.SelectedCard.R, p.SelectedCard.G, p.SelectedCard.B);
+        var bgBrush = new SolidColorBrush(selected ? selectedBg : idleBg);
+
+        var displayTitle = string.IsNullOrWhiteSpace(note.Title) ? "Untitled Note" : note.Title.Trim();
         var card = new Border
         {
-            Background = BrushOf(selected ? p.SelectedCard : p.IdleCard),
-            BorderBrush = BrushOf(selected ? p.Accent : p.Border, selected ? 0.8 : 0.55),
-            BorderThickness = new Thickness(selected ? 1.3 : 1.0),
+            Background = bgBrush,
+            BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(10),
-            Margin = new Thickness(0, 0, 0, 5),
+            Padding = new Thickness(11, 9, 11, 9),
+            Margin = new Thickness(0, 0, 0, 3),
             Cursor = WpfCursors.Hand
         };
+        System.Windows.Automation.AutomationProperties.SetName(card, $"{displayTitle}, {note.Category.DisplayName()}");
 
-        var vStack = new StackPanel { Margin = new Thickness(11, 7, 9, 7) };
-        var titleRow = new DockPanel();
-
-        if (note.Secrets.Any(s => TotpGenerator.ConfigurationFor(s) is not null))
+        if (!selected)
         {
-            var totpPill = MakePill("2FA", p.AccentSoft, p.Accent, uiFont, monoFont, mono: true);
-            DockPanel.SetDock(totpPill, Dock.Right);
-            titleRow.Children.Add(totpPill);
+            card.MouseEnter += (_, _) => bgBrush.Color = hoverBg;
+            card.MouseLeave += (_, _) => bgBrush.Color = idleBg;
         }
 
-        titleRow.Children.Add(new TextBlock
-        {
-            Text = (note.IsPinned ? "📌 " : "") + (string.IsNullOrWhiteSpace(note.Title) ? "Untitled Note" : note.Title),
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 12.5,
-            Foreground = BrushOf(p.PrimaryInk),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        vStack.Children.Add(titleRow);
-
         var (catDot, catBadgeBg) = note.Category.CategoryStyle();
-        var subRow = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
-        subRow.Children.Add(new Border
+        var rowGrid = new Grid();
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var iconBadge = new Border
         {
-            Background = BrushOf(catBadgeBg, theme.IsDark() ? 0.28 : 1.0),
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(6, 1, 6, 1),
-            Margin = new Thickness(0, 0, 4, 2),
+            Width = 30,
+            Height = 30,
+            CornerRadius = new CornerRadius(8),
+            Background = BrushOf(theme.IsDark() ? catDot : catBadgeBg, theme.IsDark() ? 0.22 : 1.0),
+            Margin = new Thickness(0, 0, 10, 0),
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
-                Text = note.Category.DisplayName(),
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = BrushOf(theme.IsDark() ? p.PrimaryInk : catDot)
+                Text = CategoryIconGlyph(note.Category),
+                FontSize = 13,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
             }
+        };
+        Grid.SetColumn(iconBadge, 0);
+        rowGrid.Children.Add(iconBadge);
+
+        var vStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+
+        // Line 1: Title + subtle relative timestamp
+        var titleRow = new DockPanel();
+        var relTime = new TextBlock
+        {
+            Text = FormatRelativeTime(note.UpdatedAt),
+            FontFamily = uiFont,
+            FontSize = 10.5,
+            Foreground = BrushOf(p.SecondaryInk),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0)
+        };
+        DockPanel.SetDock(relTime, Dock.Right);
+        titleRow.Children.Add(relTime);
+
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = (note.IsPinned ? "★ " : string.Empty) + displayTitle,
+            FontFamily = uiFont,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12.8,
+            Foreground = BrushOf(selected ? p.Accent : p.PrimaryInk),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
         });
+        vStack.Children.Add(titleRow);
 
-        var populatedCount = note.Secrets.Count(s => !string.IsNullOrWhiteSpace(s.Value));
-        var summaryText = note.Secrets.Count > 0
-            ? $"{populatedCount}/{note.Secrets.Count} secret{(note.Secrets.Count == 1 ? "" : "s")}"
-            : (note.Mode == NoteMode.CredentialPaste ? "Credential Paste" : string.Empty);
-        if (summaryText.Length > 0)
-        {
-            subRow.Children.Add(new TextBlock
-            {
-                Text = summaryText,
-                FontSize = 10.8,
-                Foreground = BrushOf(p.SecondaryInk),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(2, 0, 5, 2)
-            });
-        }
+        // Line 2: Folder / Category · N secrets + compact badges only when present
+        var subRow = new DockPanel { Margin = new Thickness(0, 2.5, 0, 0) };
 
-        if (showFolderChip && note.NormalizedFolder is { } folderName)
-        {
-            subRow.Children.Add(new Border
-            {
-                Background = BrushOf(p.HeaderBackground, 0.9),
-                BorderBrush = BrushOf(p.Border, 0.65),
-                BorderThickness = new Thickness(0.8),
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(5, 1, 5, 1),
-                Margin = new Thickness(0, 0, 4, 2),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = $"📁 {folderName}",
-                    FontSize = 10,
-                    Foreground = BrushOf(p.SecondaryInk),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxWidth = 110
-                }
-            });
-        }
-        vStack.Children.Add(subRow);
-
+        var hasTotp = note.Secrets.Any(s => TotpGenerator.ConfigurationFor(s) is not null);
         var hasReused = note.Secrets.Any(s => reusedSet.Contains(s.Id));
         var urgent = note.UrgentExpiryState();
-        if (hasReused || urgent is not null)
+        if (hasTotp || hasReused || urgent is not null)
         {
-            var badges = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
+            var badges = new StackPanel
+            {
+                Orientation = WpfOrientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0)
+            };
+            if (hasTotp)
+            {
+                var totpPill = MakePill("2FA", p.AccentSoft, p.Accent, uiFont, monoFont, mono: true);
+                totpPill.Padding = new Thickness(5, 0.5, 5, 0.5);
+                totpPill.Margin = new Thickness(2, 0, 0, 0);
+                badges.Children.Add(totpPill);
+            }
             if (urgent is { } ex)
             {
-                var bg = ex.Kind == SecretExpiryKind.Expired ? PastelColor.FromHex(0xFCE0E4) : PastelColor.FromHex(0xFDEFD4);
-                var fg = ex.Kind == SecretExpiryKind.Expired ? PastelColor.FromHex(0x9E1E2E) : PastelColor.FromHex(0x8C4D0B);
-                badges.Children.Add(MakePill(ex.BadgeLabel, bg, fg, uiFont, monoFont));
+                var fg = theme.IsDark()
+                    ? (ex.Kind == SecretExpiryKind.Expired ? PastelColor.FromHex(0xFF9EA8) : PastelColor.FromHex(0xFFD180))
+                    : (ex.Kind == SecretExpiryKind.Expired ? PastelColor.FromHex(0xB82638) : PastelColor.FromHex(0x9E570A));
+                badges.Children.Add(new TextBlock
+                {
+                    Text = ex.BadgeLabel,
+                    FontFamily = uiFont,
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = BrushOf(fg),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(5, 0, 0, 0)
+                });
             }
             if (hasReused)
             {
-                badges.Children.Add(MakePill("Reused", PastelColor.FromHex(0xEFE0FA), PastelColor.FromHex(0x6E2E8F), uiFont, monoFont));
+                var fg = theme.IsDark() ? PastelColor.FromHex(0xD9B5FA) : PastelColor.FromHex(0x7A3399);
+                badges.Children.Add(new TextBlock
+                {
+                    Text = "Reused",
+                    FontFamily = uiFont,
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = BrushOf(fg),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(5, 0, 0, 0)
+                });
             }
-            vStack.Children.Add(badges);
+            DockPanel.SetDock(badges, Dock.Right);
+            subRow.Children.Add(badges);
         }
 
-        var stripe = new Border
+        var subParts = new List<string>(3);
+        if (showFolderChip && note.NormalizedFolder is { } folderName)
         {
-            Width = 3.5,
-            Background = BrushOf(catDot),
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            CornerRadius = new CornerRadius(8, 0, 0, 8)
-        };
-        var contentGrid = new Grid();
-        contentGrid.Children.Add(vStack);
-        contentGrid.Children.Add(stripe);
-        card.Child = contentGrid;
+            subParts.Add(folderName);
+        }
+        subParts.Add(note.Category.DisplayName());
+        var leftPrefix = string.Join(" / ", subParts);
+        var subtitle = note.Secrets.Count > 0
+            ? $"{leftPrefix} · {note.Secrets.Count} {(note.Secrets.Count == 1 ? "secret" : "secrets")}"
+            : (note.Mode == NoteMode.CredentialPaste ? $"{leftPrefix} · Paste" : leftPrefix);
+
+        subRow.Children.Add(new TextBlock
+        {
+            Text = subtitle,
+            FontFamily = uiFont,
+            FontSize = 11.2,
+            Foreground = BrushOf(p.SecondaryInk),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        vStack.Children.Add(subRow);
+
+        Grid.SetColumn(vStack, 1);
+        rowGrid.Children.Add(vStack);
+
+        card.Child = rowGrid;
         card.MouseLeftButtonUp += (_, _) => onSelect();
         card.ContextMenu = contextMenu;
         return card;
@@ -747,16 +936,68 @@ internal static class SharedVaultUiBuilders
     {
         if (isReadOnly)
         {
-            return MakePill("Read-only", PastelColor.FromHex(0xFCE4D6), PastelColor.FromHex(0x8F3609), uiFont, monoFont, mono: true);
+            return new Border
+            {
+                Background = System.Windows.Media.Brushes.Transparent,
+                Padding = new Thickness(4, 1, 4, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = "Read-only",
+                    FontFamily = uiFont,
+                    FontSize = 11,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = BrushOf(p.SecondaryInk)
+                }
+            };
         }
 
         return phase.Kind switch
         {
-            VaultSavePhaseKind.Paused => MakePill($"⚠ {phase.Label}", PastelColor.FromHex(0xFDEFD4), PastelColor.FromHex(0x8C4D0B), uiFont, monoFont, mono: true),
-            VaultSavePhaseKind.Failed => MakePill($"⚠ {phase.Label}", PastelColor.FromHex(0xFCE0E4), PastelColor.FromHex(0x9E1E2E), uiFont, monoFont, mono: true),
-            VaultSavePhaseKind.Saving => MakePill(phase.Label, p.AccentSoft, p.Accent, uiFont, monoFont, mono: true),
-            VaultSavePhaseKind.Unsaved => MakePill(phase.Label, p.IdleCard, p.Accent, uiFont, monoFont, mono: true),
-            _ => MakePill($"✓ {phase.Label}", p.IdleCard, p.SecondaryInk, uiFont, monoFont, mono: true)
+            VaultSavePhaseKind.Paused => MakePill($"⚠ {phase.Label}", PastelColor.FromHex(0xFDEFD4), PastelColor.FromHex(0x8C4D0B), uiFont, monoFont),
+            VaultSavePhaseKind.Failed => MakePill($"⚠ {phase.Label}", PastelColor.FromHex(0xFCE0E4), PastelColor.FromHex(0x9E1E2E), uiFont, monoFont),
+            VaultSavePhaseKind.Saving => new Border
+            {
+                Background = System.Windows.Media.Brushes.Transparent,
+                Padding = new Thickness(4, 1, 4, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = phase.Label,
+                    FontFamily = uiFont,
+                    FontSize = 11,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = BrushOf(p.Accent)
+                }
+            },
+            VaultSavePhaseKind.Unsaved => new Border
+            {
+                Background = System.Windows.Media.Brushes.Transparent,
+                Padding = new Thickness(4, 1, 4, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = $"● {phase.Label}",
+                    FontFamily = uiFont,
+                    FontSize = 11,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = BrushOf(p.Accent)
+                }
+            },
+            _ => new Border
+            {
+                Background = System.Windows.Media.Brushes.Transparent,
+                Padding = new Thickness(4, 1, 4, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = $"✓ {phase.Label}",
+                    FontFamily = uiFont,
+                    FontSize = 11,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = BrushOf(p.SecondaryInk)
+                }
+            }
         };
     }
 
@@ -1066,4 +1307,930 @@ internal static class SharedVaultUiBuilders
             Child = sp
         };
     }
+
+    public static UIElement BuildIntegrationsOverlay(
+        IntegrationsOverlayState state,
+        AppSettings settings,
+        IReadOnlyList<NoteItem> activeNotes,
+        IReadOnlyList<string> allFolders,
+        bool isReadOnly,
+        string cliBinaryName,
+        string? customVaultPath,
+        PastelTheme theme,
+        PastelPalette p,
+        WpfFontFamily uiFont,
+        WpfFontFamily monoFont,
+        Action onClose,
+        Action onRefresh,
+        Action onSaveSettings,
+        Action<string, string> onCopyText,
+        Action onBrowseGuardRepo,
+        Action onScanGuardRepo,
+        Action onInstallGuardHook,
+        Action<CloudBridgeTarget> onRunCloudDiff,
+        Action<CloudBridgeTarget> onRunCloudPush)
+    {
+        var integ = settings.Integrations;
+        var root = new DockPanel { Margin = new Thickness(18, 14, 18, 14) };
+
+        // Top header + 3 tabs
+        var headerStack = new StackPanel();
+        var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var doneBtn = MakeStyledButton("Done", p.AccentSoft, p.Accent, p.Border, onClose);
+        DockPanel.SetDock(doneBtn, Dock.Right);
+        topRow.Children.Add(doneBtn);
+
+        var titleStack = new StackPanel();
+        titleStack.Children.Add(new TextBlock
+        {
+            Text = "🔌 Integrations & Cloud Bridges",
+            FontSize = 15,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = BrushOf(p.PrimaryInk)
+        });
+        titleStack.Children.Add(new TextBlock
+        {
+            Text = isReadOnly
+                ? "Read-only session: Schema Preview, Template Dry-Run, Repo Leak Scan & Cloud Diff are available. Saving settings, git hooks & cloud pushes are blocked."
+                : "Opt-in developer, AI-agent, pre-commit leak guard, and Cloud/CI workflows. Every integration starts OFF by default.",
+            FontSize = 11.2,
+            Foreground = BrushOf(isReadOnly ? PastelColor.FromHex(0x8C4D0B) : p.SecondaryInk),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 0)
+        });
+        topRow.Children.Add(titleStack);
+        headerStack.Children.Add(topRow);
+
+        var tabDefs = new (IntegrationsTab Tab, string Label)[]
+        {
+            (IntegrationsTab.AiAgentsMcp, "🤖 AI Agents & MCP"),
+            (IntegrationsTab.InjectLeakGuard, "🧪 Inject & Leak Guard"),
+            (IntegrationsTab.CloudCiBridges, "☁ Cloud & CI Bridges")
+        };
+        var tabBar = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+        foreach (var (tab, label) in tabDefs)
+        {
+            var t = tab;
+            var active = state.ActiveTab == t;
+            var btn = MakeStyledButton(
+                label,
+                active ? p.Accent : p.IdleCard,
+                active ? AccentForegroundFor(theme, p) : p.PrimaryInk,
+                active ? p.Accent : p.Border,
+                () => { state.ActiveTab = t; onRefresh(); },
+                padding: new Thickness(11, 5, 11, 5));
+            tabBar.Children.Add(btn);
+        }
+        headerStack.Children.Add(tabBar);
+        headerStack.Children.Add(new Border { Height = 1, Background = BrushOf(p.Border, 0.55), Margin = new Thickness(0, 0, 0, 10) });
+        DockPanel.SetDock(headerStack, Dock.Top);
+        root.Children.Add(headerStack);
+
+        var body = new StackPanel { Margin = new Thickness(2, 0, 8, 14) };
+
+        if (state.ActiveTab == IntegrationsTab.AiAgentsMcp)
+        {
+            BuildAiAgentsMcpTab(body, state, integ, activeNotes, allFolders, isReadOnly, cliBinaryName, customVaultPath, p, uiFont, monoFont, onRefresh, onSaveSettings, onCopyText);
+        }
+        else if (state.ActiveTab == IntegrationsTab.InjectLeakGuard)
+        {
+            BuildInjectAndLeakGuardTab(body, state, activeNotes, isReadOnly, cliBinaryName, p, uiFont, monoFont, onCopyText, onBrowseGuardRepo, onScanGuardRepo, onInstallGuardHook);
+        }
+        else
+        {
+            BuildCloudBridgesTab(body, state, integ, allFolders, isReadOnly, theme, p, uiFont, monoFont, onRefresh, onSaveSettings, onRunCloudDiff, onRunCloudPush);
+        }
+
+        root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body });
+        return new Border
+        {
+            Background = BrushOf(p.WindowBackground),
+            Child = root
+        };
+    }
+
+    private static void BuildAiAgentsMcpTab(
+        StackPanel body,
+        IntegrationsOverlayState state,
+        IntegrationSettings integ,
+        IReadOnlyList<NoteItem> activeNotes,
+        IReadOnlyList<string> allFolders,
+        bool isReadOnly,
+        string cliBinaryName,
+        string? customVaultPath,
+        PastelPalette p,
+        WpfFontFamily uiFont,
+        WpfFontFamily monoFont,
+        Action onRefresh,
+        Action onSaveSettings,
+        Action<string, string> onCopyText)
+    {
+        body.Children.Add(new TextBlock
+        {
+            Text = "Opt-In Controls (All OFF by Default)",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13,
+            Foreground = BrushOf(p.PrimaryInk),
+            Margin = new Thickness(0, 0, 0, 6)
+        });
+
+        void AddOptInToggle(string label, bool isChecked, Action<bool> setter)
+        {
+            var cb = new WpfCheckBox
+            {
+                Content = label,
+                IsChecked = isChecked,
+                IsEnabled = !isReadOnly,
+                Foreground = BrushOf(p.PrimaryInk),
+                FontSize = 11.8,
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            cb.Checked += (_, _) => { if (isReadOnly) return; setter(true); onSaveSettings(); onRefresh(); };
+            cb.Unchecked += (_, _) => { if (isReadOnly) return; setter(false); onSaveSettings(); onRefresh(); };
+            body.Children.Add(cb);
+        }
+
+        AddOptInToggle($"Enable Schema-Only MCP Server ({cliBinaryName} mcp — zero raw secret values ever returned)", integ.AllowMcpServer, v => integ.AllowMcpServer = v);
+        AddOptInToggle($"Enable Host-Pinned Blind Credential Proxy ({cliBinaryName} proxy — 127.0.0.1 + 256-bit token + HTTPS pin)", integ.AllowCredentialProxy, v => integ.AllowCredentialProxy = v);
+        AddOptInToggle($"Enable Cloud & CI Secret Bridges ({cliBinaryName} cloud — dry-run first, stdin-only)", integ.AllowCloudBridges, v => integ.AllowCloudBridges = v);
+
+        // MCP Folder Scope
+        body.Children.Add(new TextBlock
+        {
+            Text = "MCP Folder Scope (--allow-folders; leave all unchecked to expose all non-trashed folder schemas)",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12,
+            Foreground = BrushOf(p.PrimaryInk),
+            Margin = new Thickness(0, 10, 0, 4)
+        });
+        if (allFolders.Count == 0)
+        {
+            body.Children.Add(new TextBlock { Text = "No folders in this vault yet.", FontSize = 11, Foreground = BrushOf(p.SecondaryInk), Margin = new Thickness(0, 0, 0, 8) });
+        }
+        else
+        {
+            var folderWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+            foreach (var folder in allFolders)
+            {
+                var fname = folder;
+                var selected = integ.AllowedMcpFolders.Any(f => string.Equals(f, fname, StringComparison.OrdinalIgnoreCase));
+                var cb = new WpfCheckBox
+                {
+                    Content = fname,
+                    IsChecked = selected,
+                    IsEnabled = !isReadOnly,
+                    Foreground = BrushOf(p.PrimaryInk),
+                    FontSize = 11.5,
+                    Margin = new Thickness(0, 0, 12, 4)
+                };
+                cb.Checked += (_, _) =>
+                {
+                    if (isReadOnly) return;
+                    if (!integ.AllowedMcpFolders.Any(f => string.Equals(f, fname, StringComparison.OrdinalIgnoreCase)))
+                        integ.AllowedMcpFolders.Add(fname);
+                    onSaveSettings();
+                    onRefresh();
+                };
+                cb.Unchecked += (_, _) =>
+                {
+                    if (isReadOnly) return;
+                    integ.AllowedMcpFolders.RemoveAll(f => string.Equals(f, fname, StringComparison.OrdinalIgnoreCase));
+                    onSaveSettings();
+                    onRefresh();
+                };
+                folderWrap.Children.Add(cb);
+            }
+            body.Children.Add(folderWrap);
+        }
+
+        // 1-click Copy MCP Config JSON
+        var mcpConfigJson = BlindMcpServer.BuildClientConfigJson(cliBinaryName, integ.AllowedMcpFolders, customVaultPath);
+        var mcpRow = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+        var copyMcpBtn = MakeStyledButton("📋 Copy MCP Config JSON", p.AccentSoft, p.Accent, p.Border, () => onCopyText(mcpConfigJson, "MCP Config JSON"));
+        DockPanel.SetDock(copyMcpBtn, Dock.Right);
+        mcpRow.Children.Add(copyMcpBtn);
+        mcpRow.Children.Add(new TextBlock
+        {
+            Text = "MCP Client Config (Claude Desktop / Cursor / VS Code)",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12,
+            Foreground = BrushOf(p.PrimaryInk),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        body.Children.Add(mcpRow);
+
+        body.Children.Add(new WpfTextBox
+        {
+            Text = mcpConfigJson,
+            IsReadOnly = true,
+            FontFamily = monoFont,
+            FontSize = 11,
+            Background = BrushOf(p.SecretRowBackground),
+            Foreground = BrushOf(p.PrimaryInk),
+            BorderBrush = BrushOf(p.Border, 0.75),
+            Padding = new Thickness(8, 6, 8, 6),
+            Margin = new Thickness(0, 0, 0, 10),
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        // Live Schema Preview (Labels Only — Zero Secret Values)
+        var scopeSet = integ.AllowedMcpFolders.Count > 0
+            ? new HashSet<string>(integ.AllowedMcpFolders, StringComparer.OrdinalIgnoreCase)
+            : null;
+        var scopedNotes = activeNotes
+            .Where(n => scopeSet is null || (n.NormalizedFolder is not null && scopeSet.Contains(n.NormalizedFolder)))
+            .ToList();
+
+        body.Children.Add(new TextBlock
+        {
+            Text = $"Live Schema Preview ({scopedNotes.Count} note(s) visible to MCP · Labels Only, Zero Values)",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12,
+            Foreground = BrushOf(p.PrimaryInk),
+            Margin = new Thickness(0, 2, 0, 4)
+        });
+
+        var schemaStack = new StackPanel();
+        if (scopedNotes.Count == 0)
+        {
+            schemaStack.Children.Add(new TextBlock { Text = "No notes match the current MCP folder scope.", FontSize = 11, Foreground = BrushOf(p.SecondaryInk) });
+        }
+        else
+        {
+            foreach (var note in scopedNotes.Take(12))
+            {
+                var folderPrefix = note.NormalizedFolder is not null ? $"[{note.NormalizedFolder}] " : "";
+                var labels = note.Secrets.Count > 0
+                    ? string.Join(" · ", note.Secrets.Select(s => TotpGenerator.ConfigurationFor(s) is not null ? $"{s.Label} (2FA)" : s.Label))
+                    : "(no fields)";
+                schemaStack.Children.Add(new TextBlock
+                {
+                    Text = $"• {folderPrefix}{note.Title} [{note.Category.DisplayName()}]  →  {labels}",
+                    FontFamily = monoFont,
+                    FontSize = 10.8,
+                    Foreground = BrushOf(p.PrimaryInk),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(0, 1, 0, 2)
+                });
+            }
+            if (scopedNotes.Count > 12)
+            {
+                schemaStack.Children.Add(new TextBlock { Text = $"… +{scopedNotes.Count - 12} more note(s)", FontSize = 10.5, Foreground = BrushOf(p.SecondaryInk) });
+            }
+        }
+        body.Children.Add(new Border
+        {
+            Background = BrushOf(p.SecretRowBackground),
+            BorderBrush = BrushOf(p.Border, 0.75),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(9, 6, 9, 6),
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = schemaStack
+        });
+
+        // Host-Pinned Credential Proxy Command Builder
+        body.Children.Add(new TextBlock
+        {
+            Text = "Host-Pinned Blind Credential Proxy Builder (127.0.0.1)",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12.5,
+            Foreground = BrushOf(p.PrimaryInk),
+            Margin = new Thickness(0, 0, 0, 4)
+        });
+
+        var hostInputRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var hostBox = new WpfTextBox
+        {
+            Text = state.NewPinnedHost,
+            Width = 220,
+            IsEnabled = !isReadOnly,
+            FontFamily = monoFont,
+            FontSize = 11.5,
+            Padding = new Thickness(7, 4, 7, 4),
+            Margin = new Thickness(0, 0, 6, 4),
+            ToolTip = "Hostname to pin (e.g. api.stripe.com)"
+        };
+        hostBox.TextChanged += (_, _) => state.NewPinnedHost = hostBox.Text;
+        hostInputRow.Children.Add(hostBox);
+
+        hostInputRow.Children.Add(MakeStyledButton("+ Pin Host", p.AccentSoft, p.Accent, p.Border, () =>
+        {
+            if (isReadOnly) return;
+            var clean = state.NewPinnedHost.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(clean)) return;
+            if (!integ.PinnedProxyHosts.Any(h => string.Equals(h, clean, StringComparison.OrdinalIgnoreCase)))
+            {
+                integ.PinnedProxyHosts.Add(clean);
+                onSaveSettings();
+            }
+            state.NewPinnedHost = string.Empty;
+            onRefresh();
+        }, !isReadOnly, isReadOnly ? "Disabled in read-only mode" : "Add pinned HTTPS destination host"));
+
+        var ttlCombo = new WpfComboBox { Width = 140, Margin = new Thickness(8, 0, 0, 4) };
+        var ttlOptions = new (string Label, int Seconds)[]
+        {
+            ("TTL: 5 min", 300),
+            ("TTL: 15 min", 900),
+            ("TTL: 30 min", 1800),
+            ("TTL: 60 min", 3600)
+        };
+        foreach (var opt in ttlOptions) ttlCombo.Items.Add(new ComboBoxItem { Content = opt.Label, Tag = opt.Seconds });
+        ttlCombo.SelectedIndex = Math.Max(0, Array.FindIndex(ttlOptions, o => o.Seconds == state.ProxyTtlSeconds));
+        ttlCombo.SelectionChanged += (_, _) =>
+        {
+            if (ttlCombo.SelectedItem is ComboBoxItem { Tag: int secs })
+            {
+                state.ProxyTtlSeconds = secs;
+                onRefresh();
+            }
+        };
+        hostInputRow.Children.Add(ttlCombo);
+        body.Children.Add(hostInputRow);
+
+        if (integ.PinnedProxyHosts.Count > 0)
+        {
+            var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            foreach (var host in integ.PinnedProxyHosts.ToList())
+            {
+                var h = host;
+                if (isReadOnly)
+                {
+                    chips.Children.Add(MakePill($"🔒 {h}", p.IdleCard, p.PrimaryInk, uiFont, monoFont, mono: true));
+                }
+                else
+                {
+                    chips.Children.Add(MakeStyledButton($"🔒 {h} ✕", p.IdleCard, p.PrimaryInk, p.Border, () =>
+                    {
+                        integ.PinnedProxyHosts.RemoveAll(x => string.Equals(x, h, StringComparison.OrdinalIgnoreCase));
+                        onSaveSettings();
+                        onRefresh();
+                    }, true, $"Remove pinned host {h}"));
+                }
+            }
+            body.Children.Add(chips);
+        }
+
+        var proxyHostsForCmd = integ.PinnedProxyHosts.Count > 0 ? integ.PinnedProxyHosts : (IReadOnlyList<string>)["api.example.com"];
+        var proxyCmd = HostPinnedCredentialProxy.BuildCliCommand(proxyHostsForCmd, state.ProxyTtlSeconds, port: 0, cliBinary: cliBinaryName);
+        var proxyCmdRow = new DockPanel();
+        var copyProxyBtn = MakeStyledButton("📋 Copy Proxy Command", p.AccentSoft, p.Accent, p.Border, () => onCopyText(proxyCmd, "Proxy CLI command"));
+        DockPanel.SetDock(copyProxyBtn, Dock.Right);
+        proxyCmdRow.Children.Add(copyProxyBtn);
+        proxyCmdRow.Children.Add(new WpfTextBox
+        {
+            Text = proxyCmd,
+            IsReadOnly = true,
+            FontFamily = monoFont,
+            FontSize = 11,
+            Background = BrushOf(p.SecretRowBackground),
+            Foreground = BrushOf(p.PrimaryInk),
+            BorderBrush = BrushOf(p.Border, 0.75),
+            Padding = new Thickness(8, 5, 8, 5),
+            Margin = new Thickness(0, 0, 6, 0)
+        });
+        body.Children.Add(proxyCmdRow);
+    }
+
+    private static void BuildInjectAndLeakGuardTab(
+        StackPanel body,
+        IntegrationsOverlayState state,
+        IReadOnlyList<NoteItem> activeNotes,
+        bool isReadOnly,
+        string cliBinaryName,
+        PastelPalette p,
+        WpfFontFamily uiFont,
+        WpfFontFamily monoFont,
+        Action<string, string> onCopyText,
+        Action onBrowseGuardRepo,
+        Action onScanGuardRepo,
+        Action onInstallGuardHook)
+    {
+        if (string.IsNullOrEmpty(state.TemplateText))
+        {
+            var firstNote = activeNotes.FirstOrDefault(n => n.Secrets.Any(s => !string.IsNullOrWhiteSpace(s.Value)));
+            var firstSecret = firstNote?.Secrets.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.Value));
+            if (firstNote is not null && firstSecret is not null)
+            {
+                var refPath = firstNote.NormalizedFolder is not null
+                    ? $"{firstNote.NormalizedFolder}/{firstNote.Title.Trim()}/{firstSecret.Label.Trim()}"
+                    : $"{firstNote.Title.Trim()}/{firstSecret.Label.Trim()}";
+                state.TemplateText = $"# Zero-disk template preview (secret values stay masked)\nSECRET_VALUE={{{{ nook://{refPath} }}}}\nMISSING_KEY={{{{ nook://example/MISSING_KEY }}}}";
+            }
+            else
+            {
+                state.TemplateText = "# Paste any config template with {{ nook://folder/note/FIELD }}\nAPI_KEY={{ nook://work/Stripe/API_KEY }}";
+            }
+        }
+
+        var tplHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+        var copyInjectCmd = MakeStyledButton("📋 Copy CLI", p.IdleCard, p.PrimaryInk, p.Border, () =>
+            onCopyText($"{cliBinaryName} inject config.tpl --dry-run", "Inject dry-run command"));
+        DockPanel.SetDock(copyInjectCmd, Dock.Right);
+        tplHeader.Children.Add(copyInjectCmd);
+        tplHeader.Children.Add(new TextBlock
+        {
+            Text = "Zero-Disk Template Injection Preview ({{ nook://... }} · Values Masked)",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12.5,
+            Foreground = BrushOf(p.PrimaryInk),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        body.Children.Add(tplHeader);
+
+        var templateBox = new WpfTextBox
+        {
+            Text = state.TemplateText,
+            AcceptsReturn = true,
+            Height = 96,
+            FontFamily = monoFont,
+            FontSize = 11.2,
+            Background = BrushOf(p.SecretRowBackground),
+            Foreground = BrushOf(p.PrimaryInk),
+            BorderBrush = BrushOf(p.Border),
+            Padding = new Thickness(8, 6, 8, 6),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+
+        var previewHost = new Border
+        {
+            Background = BrushOf(p.SecretRowBackground),
+            BorderBrush = BrushOf(p.Border, 0.75),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(9, 6, 9, 6),
+            Margin = new Thickness(0, 0, 0, 14)
+        };
+
+        void UpdateTemplatePreview(string text)
+        {
+            // DryRun ALWAYS masks values with •••••••• — zero plaintext secrets displayed!
+            var dry = TemplateInjectionEngine.DryRun(text, activeNotes);
+            var sp = new StackPanel();
+            var badges = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
+            badges.Children.Add(MakePill($"Resolved: {dry.Resolved.Count}", PastelColor.FromHex(0xDCF5E6), PastelColor.FromHex(0x165E37), uiFont, monoFont, mono: true));
+            badges.Children.Add(MakePill($"Missing: {dry.Missing.Count}", dry.Missing.Count > 0 ? PastelColor.FromHex(0xFCE0E4) : p.IdleCard, dry.Missing.Count > 0 ? PastelColor.FromHex(0x9E1E2E) : p.SecondaryInk, uiFont, monoFont, mono: true));
+            badges.Children.Add(MakePill("Values Masked", p.AccentSoft, p.Accent, uiFont, monoFont, mono: true));
+            sp.Children.Add(badges);
+
+            foreach (var r in dry.Resolved.Take(8))
+            {
+                sp.Children.Add(new TextBlock
+                {
+                    Text = $"  ✓ line {r.Reference.LineNumber}: nook://{r.Reference.ReferencePath} → {r.ResolvedSource}{(r.IsTotp ? " (live TOTP)" : "")} = {TemplateInjectionEngine.MaskedPlaceholder}",
+                    FontFamily = monoFont,
+                    FontSize = 10.5,
+                    Foreground = BrushOf(PastelColor.FromHex(0x165E37)),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+            }
+            foreach (var m in dry.Missing.Take(8))
+            {
+                sp.Children.Add(new TextBlock
+                {
+                    Text = $"  ✗ line {m.LineNumber}: nook://{m.ReferencePath} (missing — fail-closed unless --allow-missing)",
+                    FontFamily = monoFont,
+                    FontSize = 10.5,
+                    Foreground = BrushOf(PastelColor.FromHex(0x9E1E2E)),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+            }
+            previewHost.Child = sp;
+        }
+
+        UpdateTemplatePreview(state.TemplateText);
+        templateBox.TextChanged += (_, _) =>
+        {
+            state.TemplateText = templateBox.Text;
+            UpdateTemplatePreview(templateBox.Text);
+        };
+        body.Children.Add(templateBox);
+        body.Children.Add(previewHost);
+
+        // Pre-commit Repo Leak Guard
+        body.Children.Add(new TextBlock
+        {
+            Text = "Pre-Commit Repo Secret Leak Guard (Redacted Previews Only)",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12.5,
+            Foreground = BrushOf(p.PrimaryInk),
+            Margin = new Thickness(0, 0, 0, 5)
+        });
+
+        var repoRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var repoBox = new WpfTextBox
+        {
+            Text = state.GuardRepoPath,
+            Width = 260,
+            FontFamily = monoFont,
+            FontSize = 11.2,
+            Padding = new Thickness(7, 4, 7, 4),
+            Margin = new Thickness(0, 0, 6, 4),
+            ToolTip = "Repository or directory path to scan for leaked secrets"
+        };
+        repoBox.TextChanged += (_, _) => state.GuardRepoPath = repoBox.Text;
+        repoRow.Children.Add(repoBox);
+
+        repoRow.Children.Add(MakeStyledButton("📁 Browse Repo…", p.IdleCard, p.PrimaryInk, p.Border, onBrowseGuardRepo));
+        repoRow.Children.Add(MakeStyledButton(state.IsScanningGuard ? "Scanning…" : "🔍 Scan for Leaks", p.AccentSoft, p.Accent, p.Border, onScanGuardRepo, !state.IsScanningGuard));
+        repoRow.Children.Add(MakeStyledButton(
+            "🪝 Install Git Pre-Commit Hook",
+            p.IdleCard,
+            p.PrimaryInk,
+            p.Border,
+            onInstallGuardHook,
+            !isReadOnly && !string.IsNullOrWhiteSpace(state.GuardRepoPath),
+            isReadOnly ? "Installing git hooks is blocked in read-only mode" : "Safely install .git/hooks/pre-commit (refuses to overwrite non-Nook hooks)"));
+        body.Children.Add(repoRow);
+
+        if (!string.IsNullOrWhiteSpace(state.GuardStatus))
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = state.GuardStatus,
+                FontSize = 11.2,
+                Foreground = BrushOf(p.Accent),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+        }
+
+        if (state.LastGuardReport is { } rep)
+        {
+            var findingsStack = new StackPanel();
+            if (!rep.HasLeaks)
+            {
+                findingsStack.Children.Add(new TextBlock
+                {
+                    Text = $"✓ Clean: 0 secret leaks across {rep.ScannedFileCount} scanned file(s).",
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = BrushOf(PastelColor.FromHex(0x165E37))
+                });
+            }
+            else
+            {
+                findingsStack.Children.Add(new TextBlock
+                {
+                    Text = $"⚠ Found {rep.Findings.Count} potential leak(s) across {rep.ScannedFileCount} file(s):",
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = BrushOf(PastelColor.FromHex(0x9E1E2E)),
+                    Margin = new Thickness(0, 0, 0, 4)
+                });
+                foreach (var f in rep.Findings.Take(20))
+                {
+                    findingsStack.Children.Add(new TextBlock
+                    {
+                        Text = $"  • {f.FilePath}:{f.LineNumber} [{f.RuleId}] {f.RedactedPreview}  →  nook://{f.SuggestedFolder}/{f.SuggestedKey}",
+                        FontFamily = monoFont,
+                        FontSize = 10.6,
+                        Foreground = BrushOf(p.PrimaryInk),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 1, 0, 2)
+                    });
+                }
+            }
+            body.Children.Add(new Border
+            {
+                Background = BrushOf(p.SecretRowBackground),
+                BorderBrush = BrushOf(p.Border, 0.75),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(9, 6, 9, 6),
+                Child = findingsStack
+            });
+        }
+    }
+
+    private static void BuildCloudBridgesTab(
+        StackPanel body,
+        IntegrationsOverlayState state,
+        IntegrationSettings integ,
+        IReadOnlyList<string> allFolders,
+        bool isReadOnly,
+        PastelTheme theme,
+        PastelPalette p,
+        WpfFontFamily uiFont,
+        WpfFontFamily monoFont,
+        Action onRefresh,
+        Action onSaveSettings,
+        Action<CloudBridgeTarget> onRunCloudDiff,
+        Action<CloudBridgeTarget> onRunCloudPush)
+    {
+        if (!integ.AllowCloudBridges)
+        {
+            body.Children.Add(new Border
+            {
+                Background = BrushOf(PastelColor.FromHex(0xFDEFD4)),
+                BorderBrush = BrushOf(PastelColor.FromHex(0xD9A25F)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 10),
+                Child = new TextBlock
+                {
+                    Text = "Cloud & CI Bridges are currently OFF (opt-in). Enable them on the '🤖 AI Agents & MCP' tab to allow pushing secrets. Dry-run diffs can still be configured below.",
+                    FontSize = 11.2,
+                    Foreground = BrushOf(PastelColor.FromHex(0x7A3208)),
+                    TextWrapping = TextWrapping.Wrap
+                }
+            });
+        }
+
+        // Add New Bridge Target form
+        body.Children.Add(new TextBlock
+        {
+            Text = "Configure Cloud / CI Bridge Target (Stores SHA-256 Fingerprints Only)",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12.5,
+            Foreground = BrushOf(p.PrimaryInk),
+            Margin = new Thickness(0, 0, 0, 5)
+        });
+
+        if (string.IsNullOrEmpty(state.NewTargetFolder) && allFolders.Count > 0)
+        {
+            state.NewTargetFolder = allFolders[0];
+        }
+
+        var row1 = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
+        var nameBox = new WpfTextBox
+        {
+            Text = state.NewTargetName,
+            Width = 140,
+            IsEnabled = !isReadOnly,
+            Padding = new Thickness(6, 4, 6, 4),
+            Margin = new Thickness(0, 0, 6, 4),
+            ToolTip = "Target name (e.g. api-prod)"
+        };
+        nameBox.TextChanged += (_, _) => state.NewTargetName = nameBox.Text;
+        row1.Children.Add(nameBox);
+
+        var providerCombo = new WpfComboBox { Width = 155, IsEnabled = !isReadOnly, Margin = new Thickness(0, 0, 6, 4) };
+        foreach (var kind in Enum.GetValues<CloudProviderKind>())
+        {
+            providerCombo.Items.Add(new ComboBoxItem { Content = kind.DisplayName(), Tag = kind });
+        }
+        providerCombo.SelectedIndex = (int)state.NewTargetProvider;
+        providerCombo.SelectionChanged += (_, _) =>
+        {
+            if (providerCombo.SelectedItem is ComboBoxItem { Tag: CloudProviderKind k }) state.NewTargetProvider = k;
+        };
+        row1.Children.Add(providerCombo);
+
+        var folderCombo = new WpfComboBox { Width = 140, IsEnabled = !isReadOnly, IsEditable = true, Text = state.NewTargetFolder, Margin = new Thickness(0, 0, 6, 4), ToolTip = "Source Nook folder" };
+        foreach (var f in allFolders) folderCombo.Items.Add(f);
+        folderCombo.SelectionChanged += (_, _) => { if (folderCombo.SelectedItem is string s) state.NewTargetFolder = s; };
+        folderCombo.LostFocus += (_, _) => state.NewTargetFolder = folderCombo.Text;
+        row1.Children.Add(folderCombo);
+
+        var stageCombo = new WpfComboBox { Width = 95, IsEnabled = !isReadOnly, IsEditable = true, Text = state.NewTargetStage, Margin = new Thickness(0, 0, 6, 4), ToolTip = "Stage (dev, staging, prod)" };
+        foreach (var st in new[] { "dev", "staging", "prod" }) stageCombo.Items.Add(st);
+        stageCombo.SelectionChanged += (_, _) => { if (stageCombo.SelectedItem is string s) state.NewTargetStage = s; };
+        stageCombo.LostFocus += (_, _) => state.NewTargetStage = stageCombo.Text;
+        row1.Children.Add(stageCombo);
+        body.Children.Add(row1);
+
+        var row2 = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var projBox = new WpfTextBox
+        {
+            Text = state.NewTargetProjectOrRepo,
+            Width = 175,
+            IsEnabled = !isReadOnly,
+            FontFamily = monoFont,
+            FontSize = 11,
+            Padding = new Thickness(6, 4, 6, 4),
+            Margin = new Thickness(0, 0, 6, 4),
+            ToolTip = "GitHub owner/repo or project (optional)"
+        };
+        projBox.TextChanged += (_, _) => state.NewTargetProjectOrRepo = projBox.Text;
+        row2.Children.Add(projBox);
+
+        var svcBox = new WpfTextBox
+        {
+            Text = state.NewTargetServiceOrWorker,
+            Width = 145,
+            IsEnabled = !isReadOnly,
+            FontFamily = monoFont,
+            FontSize = 11,
+            Padding = new Thickness(6, 4, 6, 4),
+            Margin = new Thickness(0, 0, 6, 4),
+            ToolTip = "Cloudflare Worker / Railway Service (optional)"
+        };
+        svcBox.TextChanged += (_, _) => state.NewTargetServiceOrWorker = svcBox.Text;
+        row2.Children.Add(svcBox);
+
+        var envBox = new WpfTextBox
+        {
+            Text = state.NewTargetProviderEnv,
+            Width = 110,
+            IsEnabled = !isReadOnly,
+            FontFamily = monoFont,
+            FontSize = 11,
+            Padding = new Thickness(6, 4, 6, 4),
+            Margin = new Thickness(0, 0, 6, 4),
+            ToolTip = "Provider env (optional)"
+        };
+        envBox.TextChanged += (_, _) => state.NewTargetProviderEnv = envBox.Text;
+        row2.Children.Add(envBox);
+
+        row2.Children.Add(MakeProminentNoteButton("+ Add Target", theme, p, () =>
+        {
+            if (isReadOnly) return;
+            var targetName = state.NewTargetName.Trim();
+            var folder = state.NewTargetFolder.Trim();
+            if (string.IsNullOrEmpty(targetName) || string.IsNullOrEmpty(folder))
+            {
+                state.CloudStatus = "Enter both a target name and a vault folder.";
+                onRefresh();
+                return;
+            }
+            integ.CloudTargets.RemoveAll(t => string.Equals(t.Name, targetName, StringComparison.OrdinalIgnoreCase));
+            integ.CloudTargets.Add(new CloudBridgeTarget
+            {
+                Name = targetName,
+                Provider = state.NewTargetProvider,
+                VaultFolder = folder,
+                Stage = string.IsNullOrWhiteSpace(state.NewTargetStage) ? "dev" : state.NewTargetStage.Trim(),
+                ProjectOrRepo = state.NewTargetProjectOrRepo.Trim(),
+                ServiceOrWorker = string.IsNullOrWhiteSpace(state.NewTargetServiceOrWorker) ? null : state.NewTargetServiceOrWorker.Trim(),
+                ProviderEnvironment = string.IsNullOrWhiteSpace(state.NewTargetProviderEnv) ? null : state.NewTargetProviderEnv.Trim()
+            });
+            state.NewTargetName = string.Empty;
+            state.CloudStatus = $"Saved cloud bridge target '{targetName}'.";
+            onSaveSettings();
+            onRefresh();
+        }, !isReadOnly, isReadOnly ? "Saving cloud targets is blocked in read-only mode" : "Save Cloud/CI bridge target"));
+        body.Children.Add(row2);
+
+        // Configured targets list
+        body.Children.Add(new TextBlock
+        {
+            Text = $"Configured Targets ({integ.CloudTargets.Count})",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12.5,
+            Foreground = BrushOf(p.PrimaryInk),
+            Margin = new Thickness(0, 0, 0, 5)
+        });
+
+        if (integ.CloudTargets.Count == 0)
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = "No cloud targets configured yet. Add a Cloudflare Workers, GitHub Actions, or Railway target above to run dry-run SHA-256 fingerprint diffs.",
+                FontSize = 11.2,
+                Foreground = BrushOf(p.SecondaryInk),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
+        }
+        else
+        {
+            foreach (var target in integ.CloudTargets.ToList())
+            {
+                var t = target;
+                var isProd = CloudSecretBridge.IsProductionStage(t.Stage, t.ProviderEnvironment);
+                var dock = new DockPanel();
+                var btns = new StackPanel { Orientation = WpfOrientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                btns.Children.Add(MakeStyledButton("⇄ Dry-Run Diff", p.AccentSoft, p.Accent, p.Border, () => onRunCloudDiff(t), !state.IsRunningCloudOp));
+                btns.Children.Add(MakeStyledButton(
+                    isProd ? "☁ Push (PROD)…" : "☁ Push…",
+                    isProd ? PastelColor.FromHex(0xFCE0E4) : p.IdleCard,
+                    isProd ? PastelColor.FromHex(0x9E1E2E) : p.PrimaryInk,
+                    p.Border,
+                    () => onRunCloudPush(t),
+                    !isReadOnly && integ.AllowCloudBridges && !state.IsRunningCloudOp,
+                    isReadOnly
+                        ? "Cloud pushes are blocked in read-only mode"
+                        : !integ.AllowCloudBridges
+                            ? "Enable Cloud & CI Secret Bridges on the AI Agents & MCP tab first"
+                            : isProd
+                                ? "Production stage requires typed confirmation of target name before pushing via stdin"
+                                : "Push added/changed secrets via stdin (never argv)"));
+                btns.Children.Add(MakeStyledButton("✕", p.IdleCard, p.SecondaryInk, p.Border, () =>
+                {
+                    if (isReadOnly) return;
+                    integ.CloudTargets.RemoveAll(x => x.Id == t.Id);
+                    onSaveSettings();
+                    onRefresh();
+                }, !isReadOnly, "Remove cloud bridge target"));
+                DockPanel.SetDock(btns, Dock.Right);
+                dock.Children.Add(btns);
+
+                var info = new StackPanel();
+                var topLine = new WrapPanel();
+                topLine.Children.Add(new TextBlock { Text = t.Name, FontWeight = FontWeights.SemiBold, FontSize = 12, Foreground = BrushOf(p.PrimaryInk), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+                topLine.Children.Add(MakePill(t.Provider.DisplayName(), p.IdleCard, p.PrimaryInk, uiFont, monoFont));
+                topLine.Children.Add(MakePill(
+                    isProd ? $"PROD · {t.Stage}" : t.Stage,
+                    isProd ? PastelColor.FromHex(0xFCE0E4) : p.AccentSoft,
+                    isProd ? PastelColor.FromHex(0x9E1E2E) : p.Accent,
+                    uiFont,
+                    monoFont,
+                    mono: true));
+                info.Children.Add(topLine);
+
+                var pushedDesc = t.LastPushedAt.HasValue ? $"Last push: {t.LastPushedAt.Value.LocalDateTime:g}" : "Never pushed";
+                info.Children.Add(new TextBlock
+                {
+                    Text = $"Folder: {t.VaultFolder} · {t.LastPushedFingerprints.Count} SHA-256 fingerprint(s) · {pushedDesc}",
+                    FontSize = 10.8,
+                    Foreground = BrushOf(p.SecondaryInk),
+                    Margin = new Thickness(0, 2, 0, 0)
+                });
+                dock.Children.Add(info);
+
+                body.Children.Add(new Border
+                {
+                    Background = BrushOf(p.SecretRowBackground),
+                    BorderBrush = BrushOf(isProd ? PastelColor.FromHex(0xE89AA6) : p.Border, 0.8),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(10, 7, 10, 7),
+                    Margin = new Thickness(0, 0, 0, 6),
+                    Child = dock
+                });
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(state.CloudStatus))
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = state.CloudStatus,
+                FontSize = 11.3,
+                Foreground = BrushOf(p.Accent),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 6)
+            });
+        }
+
+        if (state.LastCloudDiffPlan is { } plan)
+        {
+            var planStack = new StackPanel();
+            var pills = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            pills.Children.Add(MakePill($"Added: {plan.AddedCount}", PastelColor.FromHex(0xDCF5E6), PastelColor.FromHex(0x165E37), uiFont, monoFont, mono: true));
+            pills.Children.Add(MakePill($"Changed: {plan.ChangedCount}", PastelColor.FromHex(0xFDEFD4), PastelColor.FromHex(0x8C4D0B), uiFont, monoFont, mono: true));
+            pills.Children.Add(MakePill($"Unchanged: {plan.UnchangedCount}", p.IdleCard, p.SecondaryInk, uiFont, monoFont, mono: true));
+            pills.Children.Add(MakePill($"Remote Drift: {plan.RemoteDriftCount}", plan.RemoteDriftCount > 0 ? PastelColor.FromHex(0xFCE0E4) : p.IdleCard, plan.RemoteDriftCount > 0 ? PastelColor.FromHex(0x9E1E2E) : p.SecondaryInk, uiFont, monoFont, mono: true));
+            planStack.Children.Add(pills);
+
+            foreach (var item in plan.Items)
+            {
+                var fp = item.LocalFingerprintPrefix is not null ? $" (sha256:{item.LocalFingerprintPrefix})" : "";
+                planStack.Children.Add(new TextBlock
+                {
+                    Text = $"  [{item.Kind}] {item.Key}{fp} — {item.Message}",
+                    FontFamily = monoFont,
+                    FontSize = 10.6,
+                    Foreground = BrushOf(item.Kind == CloudSecretDiffKind.RemoteDrift ? PastelColor.FromHex(0x9E1E2E) : p.PrimaryInk),
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 1, 0, 2)
+                });
+            }
+
+            body.Children.Add(new Border
+            {
+                Background = BrushOf(p.SecretRowBackground),
+                BorderBrush = BrushOf(p.Border, 0.75),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(9, 6, 9, 6),
+                Child = planStack
+            });
+        }
+    }
+}
+
+internal enum IntegrationsTab
+{
+    AiAgentsMcp,
+    InjectLeakGuard,
+    CloudCiBridges
+}
+
+internal sealed class IntegrationsOverlayState
+{
+    public IntegrationsTab ActiveTab { get; set; } = IntegrationsTab.AiAgentsMcp;
+    public string NewPinnedHost { get; set; } = string.Empty;
+    public int ProxyTtlSeconds { get; set; } = 900;
+    public string TemplateText { get; set; } = string.Empty;
+    public string GuardRepoPath { get; set; } = string.Empty;
+    public SecretGuardReport? LastGuardReport { get; set; }
+    public string? GuardStatus { get; set; }
+    public bool IsScanningGuard { get; set; }
+
+    public string NewTargetName { get; set; } = string.Empty;
+    public CloudProviderKind NewTargetProvider { get; set; } = CloudProviderKind.Cloudflare;
+    public string NewTargetFolder { get; set; } = string.Empty;
+    public string NewTargetStage { get; set; } = "dev";
+    public string NewTargetProjectOrRepo { get; set; } = string.Empty;
+    public string NewTargetServiceOrWorker { get; set; } = string.Empty;
+    public string NewTargetProviderEnv { get; set; } = string.Empty;
+
+    public CloudDiffPlan? LastCloudDiffPlan { get; set; }
+    public string? CloudStatus { get; set; }
+    public bool IsRunningCloudOp { get; set; }
 }

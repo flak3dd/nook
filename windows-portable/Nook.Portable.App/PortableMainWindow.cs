@@ -43,7 +43,7 @@ namespace Nook.Portable.App;
 /// </summary>
 internal sealed partial class PortableMainWindow : Window
 {
-    private enum OverlayMode { None, Settings, SmartImport, EndpointEditor, SecurityHealth, ConflictRecovery, SafeEject }
+    private enum OverlayMode { None, Settings, SmartImport, EndpointEditor, SecurityHealth, ConflictRecovery, SafeEject, Integrations }
     private enum SmartImportTab { Paste, DirectoryScan, VaultImport, EnvDiff }
     private enum SettingsTab { General, Appearance, Security, BackupRecovery, Advanced }
 
@@ -126,6 +126,7 @@ internal sealed partial class PortableMainWindow : Window
     private string _diffEnvPath = string.Empty;
     private DotEnvDiffReport? _diffReport;
     private string? _diffStatus;
+    private readonly IntegrationsOverlayState _integrationsState = new();
 
     // Smart Import & Directory Scanner state
     private SmartImportTab _smartImportTab = SmartImportTab.Paste;
@@ -147,7 +148,7 @@ internal sealed partial class PortableMainWindow : Window
     private readonly DispatcherTimer _saveDebounceTimer;
     private readonly DispatcherTimer _totpTickTimer;
     private readonly DispatcherTimer _idleLockTimer;
-    private readonly List<(SecretEntry Entry, TextBlock CodeText)> _liveTotpBindings = [];
+    private readonly List<(SecretEntry Entry, TextBlock CodeText, TextBlock CountdownText)> _liveTotpBindings = [];
 
     // Memoized derived vault indices (invalidated via InvalidateVaultCaches)
     private int _vaultVersion;
@@ -300,11 +301,14 @@ internal sealed partial class PortableMainWindow : Window
     private void RefreshLiveTotpLabelsInPlace()
     {
         if (_liveTotpBindings.Count == 0) return;
-        foreach (var (entry, tb) in _liveTotpBindings)
+        var p = Palette;
+        foreach (var (entry, codeTb, countdownTb) in _liveTotpBindings)
         {
             if (TotpGenerator.SnapshotFor(entry) is { } ts)
             {
-                tb.Text = $"⏱ {ts.FormattedCode} ({ts.SecondsRemaining}s)";
+                codeTb.Text = $"⏱ {ts.FormattedCode}";
+                countdownTb.Text = $"{ts.SecondsRemaining}s";
+                countdownTb.Foreground = ts.SecondsRemaining <= 5 ? WpfBrushes.DarkOrange : BrushOf(p.SecondaryInk);
             }
         }
     }
@@ -1770,11 +1774,11 @@ internal sealed partial class PortableMainWindow : Window
         RebuildAll();
     }
 
-    private void CopySecretEntry(SecretEntry entry)
+    private void CopySecretEntry(SecretEntry entry, bool forceRawSeed = false)
     {
         if (string.IsNullOrEmpty(entry.Value)) return;
         var label = string.IsNullOrWhiteSpace(entry.Label) ? "Secret" : entry.Label;
-        if (TotpGenerator.SnapshotFor(entry) is { } snap)
+        if (!forceRawSeed && TotpGenerator.SnapshotFor(entry) is { } snap)
             _clipboard.CopySecret(snap.Code, $"{label} 2FA code", _settings.ClipboardClear);
         else
             _clipboard.CopySecret(entry.Value, label, _settings.ClipboardClear);

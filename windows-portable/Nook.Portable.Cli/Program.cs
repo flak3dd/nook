@@ -21,6 +21,7 @@ internal static class Program
         string? keyfilePath = null;
         var jsonOut = false;
         var noAgent = false;
+        var readOnly = false;
         var rest = new List<string>();
 
         for (var i = 0; i < args.Length;)
@@ -44,6 +45,11 @@ internal static class Program
                     break;
                 case "--no-agent":
                     noAgent = true;
+                    i++;
+                    break;
+                case "--readonly":
+                case "--read-only":
+                    readOnly = true;
                     i++;
                     break;
                 default:
@@ -260,21 +266,26 @@ internal static class Program
             }
 
             case "export-note":
+                if (readOnly && rest.Skip(1).Any(a => a is "-o" or "--out")) { Console.Error.WriteLine("error: --readonly blocks writing export files (-o/--out)."); return 2; }
                 return RunExportNoteCommand(rest.Skip(1).ToList(), workspace, vaultPath, keyfilePath, canUseAgent, agentVaultPath);
 
             case "export-folder":
+                if (readOnly && rest.Skip(1).Any(a => a is "-o" or "--out")) { Console.Error.WriteLine("error: --readonly blocks writing export files (-o/--out)."); return 2; }
                 return RunExportFolderCommand(rest.Skip(1).ToList(), workspace, vaultPath, keyfilePath, canUseAgent, agentVaultPath);
 
             case "import-vault":
+                if (readOnly) { Console.Error.WriteLine("error: --readonly blocks vault mutations (import-vault)."); return 2; }
                 return RunImportVaultCommand(rest.Skip(1).ToList(), vaultPath, keyfilePath);
 
             case "recovery-sheet":
+                if (readOnly) { Console.Error.WriteLine("error: --readonly blocks file writes (recovery-sheet)."); return 2; }
                 return RunRecoverySheetCommand(rest.Skip(1).ToList(), workspace, vaultPath, keyfilePath, canUseAgent, agentVaultPath);
 
             case "diff-env":
                 return RunDiffEnvCommand(rest.Skip(1).ToList(), workspace, vaultPath, keyfilePath, canUseAgent, agentVaultPath);
 
             case "ssh-keygen":
+                if (readOnly && rest.Skip(1).Contains("--save")) { Console.Error.WriteLine("error: --readonly blocks saving SSH keys to the vault."); return 2; }
                 return RunSshKeygenCommand(rest.Skip(1).ToList(), vaultPath, keyfilePath);
 
             case "jwt-inspect":
@@ -311,13 +322,35 @@ internal static class Program
             }
 
             case "import-dotenv":
+                if (readOnly) { Console.Error.WriteLine("error: --readonly blocks vault mutations (import-dotenv)."); return 2; }
                 return RunImportDotEnv(rest.Skip(1).ToList(), vaultPath, keyfilePath);
 
             case "export-backup":
+                if (readOnly) { Console.Error.WriteLine("error: --readonly blocks file writes (export-backup)."); return 2; }
                 return RunExportBackup(rest.Skip(1).ToList(), vaultPath, keyfilePath);
 
             case "scan":
+                if (readOnly && !rest.Skip(1).Contains("--dry-run"))
+                {
+                    Console.Error.WriteLine("error: --readonly blocks saving scan results; re-run with --dry-run.");
+                    return 2;
+                }
                 return RunScanCommand(rest.Skip(1).ToList(), vaultPath, keyfilePath, jsonOut);
+
+            case "inject":
+                return RunInjectCommand(rest.Skip(1).ToList(), vaultPath, keyfilePath, jsonOut, readOnly);
+
+            case "guard":
+                return RunGuardCommand(rest.Skip(1).ToList(), jsonOut, readOnly);
+
+            case "mcp":
+                return RunMcpCommand(rest.Skip(1).ToList(), workspace, vaultPath, useDefaultVault, keyfilePath);
+
+            case "proxy":
+                return RunProxyCommand(rest.Skip(1).ToList(), workspace, vaultPath, keyfilePath, jsonOut);
+
+            case "cloud":
+                return RunCloudCommand(rest.Skip(1).ToList(), workspace, vaultPath, keyfilePath, jsonOut, readOnly);
 
             default:
                 Console.Error.WriteLine($"error: unknown command '{rest[0]}'");
@@ -935,6 +968,595 @@ internal static class Program
         return 0;
     }
 
+    private static int RunInjectCommand(List<string> args, string vaultPath, string? keyfilePath, bool jsonOut, bool readOnly)
+    {
+        string? templatePath = null;
+        string? outPath = null;
+        var dryRun = false;
+        var allowMissing = false;
+        List<string>? allowFolders = null;
+
+        for (var i = 0; i < args.Count;)
+        {
+            switch (args[i])
+            {
+                case "--out":
+                case "-o":
+                    if (i + 1 >= args.Count) { Console.Error.WriteLine("error: --out requires a file path"); return 2; }
+                    outPath = Path.GetFullPath(args[i + 1]);
+                    i += 2;
+                    break;
+                case "--dry-run": dryRun = true; i++; break;
+                case "--allow-missing": allowMissing = true; i++; break;
+                case "--allow-folders":
+                    if (i + 1 >= args.Count) { Console.Error.WriteLine("error: --allow-folders requires a comma-separated list"); return 2; }
+                    allowFolders = ParseCsvList(args[i + 1]);
+                    i += 2;
+                    break;
+                default:
+                    if (templatePath is null && (args[i] == "-" || !args[i].StartsWith('-'))) { templatePath = args[i]; i++; }
+                    else { Console.Error.WriteLine($"error: unknown inject option '{args[i]}'"); return 2; }
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(templatePath))
+        {
+            Console.Error.WriteLine("usage: nook-portable-cli inject <template-file|-> [--out <path>] [--dry-run] [--allow-missing] [--allow-folders <a,b>]");
+            return 2;
+        }
+
+        if (readOnly && outPath is not null)
+        {
+            Console.Error.WriteLine("error: --readonly blocks writing rendered output files (-o/--out). Stream to stdout or pass --dry-run.");
+            return 2;
+        }
+
+        string templateContent;
+        if (templatePath == "-")
+        {
+            templateContent = Console.In.ReadToEnd();
+        }
+        else
+        {
+            var fullTemplate = Path.GetFullPath(templatePath);
+            if (!File.Exists(fullTemplate)) { Console.Error.WriteLine($"error: template file not found: {fullTemplate}"); return 1; }
+            templateContent = File.ReadAllText(fullTemplate);
+        }
+
+        var doc = UnlockPortableVault(vaultPath, keyfilePath);
+        if (doc is null) return 1;
+
+        if (dryRun)
+        {
+            var preview = TemplateInjectionEngine.DryRun(templateContent, doc, allowedFolders: allowFolders);
+            if (jsonOut)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    dryRun = true,
+                    complete = preview.IsComplete,
+                    totalReferences = preview.References.Count,
+                    resolved = preview.Resolved.Select(r => new { path = r.Reference.ReferencePath, line = r.Reference.LineNumber, source = r.ResolvedSource, isTotp = r.IsTotp }).ToList(),
+                    missing = preview.Missing.Select(m => new { path = m.ReferencePath, line = m.LineNumber }).ToList()
+                }, PrettyJson));
+            }
+            else
+            {
+                Console.WriteLine($"Template dry-run: {preview.Resolved.Count} resolved, {preview.Missing.Count} missing (zero secret values printed)");
+                foreach (var r in preview.Resolved)
+                    Console.WriteLine($"  [OK]      line {r.Reference.LineNumber}: nook://{r.Reference.ReferencePath} -> {r.ResolvedSource}{(r.IsTotp ? " (live TOTP)" : "")}");
+                foreach (var m in preview.Missing)
+                    Console.WriteLine($"  [MISSING] line {m.LineNumber}: nook://{m.ReferencePath}");
+            }
+            return preview.IsComplete || allowMissing ? 0 : 1;
+        }
+
+        try
+        {
+            var rendered = TemplateInjectionEngine.Render(templateContent, doc, allowMissing: allowMissing, maskValues: false, allowedFolders: allowFolders);
+            if (outPath is not null)
+            {
+                var dir = Path.GetDirectoryName(outPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(outPath, rendered.RenderedText, new UTF8Encoding(false));
+                Console.Error.WriteLine($"Injected {rendered.Resolved.Count} reference(s) -> {outPath}");
+            }
+            else
+            {
+                Console.Write(rendered.RenderedText);
+            }
+            return 0;
+        }
+        catch (TemplateInjectionException ex)
+        {
+            Console.Error.WriteLine($"error: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int RunGuardCommand(List<string> args, bool jsonOut, bool readOnly)
+    {
+        var staged = false;
+        var installHook = false;
+        var force = false;
+        string? targetPath = null;
+        string? suggestedFolder = null;
+
+        for (var i = 0; i < args.Count;)
+        {
+            switch (args[i])
+            {
+                case "--staged": staged = true; i++; break;
+                case "--install-hook": installHook = true; i++; break;
+                case "--force": force = true; i++; break;
+                case "--folder":
+                    if (i + 1 >= args.Count) { Console.Error.WriteLine("error: --folder requires a name"); return 2; }
+                    suggestedFolder = args[i + 1];
+                    i += 2;
+                    break;
+                default:
+                    if (targetPath is null && !args[i].StartsWith('-')) { targetPath = Path.GetFullPath(args[i]); i++; }
+                    else { Console.Error.WriteLine($"error: unknown guard option '{args[i]}'"); return 2; }
+                    break;
+            }
+        }
+
+        var root = targetPath ?? Directory.GetCurrentDirectory();
+
+        if (installHook)
+        {
+            if (readOnly)
+            {
+                Console.Error.WriteLine("error: --readonly blocks installing git pre-commit hooks.");
+                return 2;
+            }
+            var hookRes = RepoSecretGuard.InstallPreCommitHook(root, force: force, preferredCliBinary: "nook-portable-cli");
+            if (jsonOut) Console.WriteLine(JsonSerializer.Serialize(hookRes, PrettyJson));
+            else if (hookRes.Installed) Console.WriteLine(hookRes.Message);
+            else Console.Error.WriteLine($"error: {hookRes.Message}");
+            return hookRes.Installed ? 0 : 1;
+        }
+
+        var report = staged
+            ? RepoSecretGuard.ScanStagedGitFiles(root, suggestedFolder)
+            : RepoSecretGuard.ScanPath(root, suggestedFolder);
+
+        if (jsonOut)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(report, PrettyJson));
+        }
+        else if (!report.HasLeaks)
+        {
+            Console.WriteLine($"nook guard ({report.Mode}): clean — 0 leaks across {report.ScannedFileCount} file(s).");
+        }
+        else
+        {
+            Console.Error.WriteLine($"nook guard ({report.Mode}): BLOCKED — {report.Findings.Count} potential secret leak(s) in {report.ScannedFileCount} file(s):");
+            foreach (var f in report.Findings)
+            {
+                Console.Error.WriteLine($"  • {f.FilePath}:{f.LineNumber} [{f.RuleId}] {f.RedactedPreview}  -> store in nook://{f.SuggestedFolder}/{f.SuggestedKey}");
+            }
+        }
+
+        return report.HasLeaks ? 2 : 0;
+    }
+
+    private static int RunMcpCommand(List<string> args, PortableWorkspace workspace, string vaultPath, bool useDefaultVault, string? keyfilePath)
+    {
+        List<string>? cliFolders = null;
+        var configJson = false;
+        var optIn = false;
+
+        for (var i = 0; i < args.Count;)
+        {
+            switch (args[i])
+            {
+                case "--allow-folders":
+                    if (i + 1 >= args.Count) { Console.Error.WriteLine("error: --allow-folders requires a comma-separated list"); return 2; }
+                    cliFolders = ParseCsvList(args[i + 1]);
+                    i += 2;
+                    break;
+                case "--config-json": configJson = true; i++; break;
+                case "--opt-in": optIn = true; i++; break;
+                default:
+                    Console.Error.WriteLine($"error: unknown mcp option '{args[i]}'");
+                    return 2;
+            }
+        }
+
+        var settings = workspace.CreateSettingsStore().Load();
+        var effectiveFolders = cliFolders is { Count: > 0 } ? cliFolders : settings.Integrations.AllowedMcpFolders;
+
+        if (configJson)
+        {
+            Console.WriteLine(BlindMcpServer.BuildClientConfigJson("nook-portable-cli.exe", effectiveFolders, useDefaultVault ? null : vaultPath));
+            return 0;
+        }
+
+        if (!settings.Integrations.AllowMcpServer && !optIn)
+        {
+            Console.Error.WriteLine("error: MCP server is disabled by default (opt-in). Enable in Nook Portable -> Tools -> Integrations & Bridges, or pass --opt-in.");
+            return 1;
+        }
+
+        var doc = UnlockPortableVault(vaultPath, keyfilePath);
+        if (doc is null) return 1;
+
+        var server = new BlindMcpServer(doc, new McpServerOptions(
+            AllowedFolders: effectiveFolders,
+            IntegrationSettings: settings.Integrations,
+            WorkspaceRoot: Directory.GetCurrentDirectory()));
+
+        server.RunStdioLoop(Console.In, Console.Out);
+        return 0;
+    }
+
+    private static int RunProxyCommand(List<string> args, PortableWorkspace workspace, string vaultPath, string? keyfilePath, bool jsonOut)
+    {
+        var port = 0;
+        var ttlSeconds = 900;
+        var allowNoteHosts = false;
+        var optIn = false;
+        var hosts = new List<string>();
+        List<string>? allowFolders = null;
+
+        for (var i = 0; i < args.Count;)
+        {
+            switch (args[i])
+            {
+                case "--port":
+                    if (i + 1 >= args.Count || !int.TryParse(args[i + 1], out port) || port < 0 || port > 65535)
+                    {
+                        Console.Error.WriteLine("error: --port requires a valid TCP port (0-65535)");
+                        return 2;
+                    }
+                    i += 2;
+                    break;
+                case "--ttl":
+                    if (i + 1 >= args.Count || !int.TryParse(args[i + 1], out ttlSeconds) || ttlSeconds < 10 || ttlSeconds > 86_400)
+                    {
+                        Console.Error.WriteLine("error: --ttl requires seconds between 10 and 86400");
+                        return 2;
+                    }
+                    i += 2;
+                    break;
+                case "--allow-host":
+                    if (i + 1 >= args.Count) { Console.Error.WriteLine("error: --allow-host requires a hostname"); return 2; }
+                    hosts.AddRange(ParseCsvList(args[i + 1]));
+                    i += 2;
+                    break;
+                case "--allow-note-hosts": allowNoteHosts = true; i++; break;
+                case "--allow-folders":
+                    if (i + 1 >= args.Count) { Console.Error.WriteLine("error: --allow-folders requires a comma-separated list"); return 2; }
+                    allowFolders = ParseCsvList(args[i + 1]);
+                    i += 2;
+                    break;
+                case "--opt-in": optIn = true; i++; break;
+                default:
+                    Console.Error.WriteLine($"error: unknown proxy option '{args[i]}'");
+                    return 2;
+            }
+        }
+
+        var settings = workspace.CreateSettingsStore().Load();
+        if (!settings.Integrations.AllowCredentialProxy && !optIn)
+        {
+            Console.Error.WriteLine("error: Credential proxy is disabled by default (opt-in). Enable in Nook Portable -> Tools -> Integrations & Bridges, or pass --opt-in.");
+            return 1;
+        }
+
+        var combinedHosts = hosts.Concat(settings.Integrations.PinnedProxyHosts)
+            .Where(h => !string.IsNullOrWhiteSpace(h))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (combinedHosts.Count == 0 && !allowNoteHosts)
+        {
+            Console.Error.WriteLine("error: proxy requires explicit host pinning (--allow-host <host> or --allow-note-hosts).");
+            return 2;
+        }
+
+        var doc = UnlockPortableVault(vaultPath, keyfilePath);
+        if (doc is null) return 1;
+
+        var token = HostPinnedCredentialProxy.GenerateProxyToken();
+        var expiresAt = DateTimeOffset.UtcNow.AddSeconds(ttlSeconds);
+        var policy = new ProxyPolicy(
+            Token: token,
+            ExpiresAt: expiresAt,
+            AllowedHosts: combinedHosts,
+            AllowNoteEndpointHosts: allowNoteHosts,
+            AllowLoopbackHttp: true,
+            AllowedFolders: allowFolders);
+
+        using var cts = new CancellationTokenSource();
+        ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; cts.Cancel(); };
+        Console.CancelKeyPress += handler;
+        try
+        {
+            using var serverHolder = new AsyncDisposableSyncAdapter(new HostPinnedCredentialProxyServer(doc, policy, port));
+            serverHolder.Server.Start();
+
+            if (jsonOut)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    url = serverHolder.Server.BaseUrl,
+                    tokenHeader = HostPinnedCredentialProxy.TokenHeaderName,
+                    token,
+                    expiresAt,
+                    allowedHosts = combinedHosts,
+                    allowNoteHosts
+                }, PrettyJson));
+            }
+            else
+            {
+                Console.WriteLine($"Nook Portable Host-Pinned Blind Credential Proxy listening on {serverHolder.Server.BaseUrl}");
+                Console.WriteLine($"  Header:  {HostPinnedCredentialProxy.TokenHeaderName}: {token}");
+                Console.WriteLine($"  Target:  {HostPinnedCredentialProxy.TargetUrlHeaderName}: https://<pinned-host>/...");
+                Console.WriteLine($"  Pinned:  {(combinedHosts.Count > 0 ? string.Join(", ", combinedHosts) : "(note URL/Endpoint hosts only)")}");
+                Console.WriteLine($"  Expires: {expiresAt.ToLocalTime():T} ({ttlSeconds}s TTL) — press Ctrl+C to stop");
+            }
+            Console.Out.Flush();
+
+            var wait = expiresAt - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero)
+            {
+                try { Task.Delay(wait, cts.Token).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { }
+            }
+            return 0;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= handler;
+        }
+    }
+
+    private static int RunCloudCommand(List<string> args, PortableWorkspace workspace, string vaultPath, string? keyfilePath, bool jsonOut, bool readOnly)
+    {
+        if (args.Count == 0)
+        {
+            Console.Error.WriteLine("usage: nook-portable-cli cloud <list|add|remove|diff|push> ...");
+            return 2;
+        }
+
+        var settingsStore = workspace.CreateSettingsStore();
+        var settings = settingsStore.Load();
+        var action = args[0].ToLowerInvariant();
+        var rest = args.Skip(1).ToList();
+
+        switch (action)
+        {
+            case "list":
+            {
+                var targets = settings.Integrations.CloudTargets;
+                if (jsonOut) Console.WriteLine(JsonSerializer.Serialize(targets, PrettyJson));
+                else if (targets.Count == 0) Console.WriteLine("No cloud bridge targets configured.");
+                else
+                {
+                    foreach (var t in targets)
+                    {
+                        var prodTag = CloudSecretBridge.IsProductionStage(t.Stage, t.ProviderEnvironment) ? " [PROD]" : "";
+                        Console.WriteLine($"  • {t.Name} ({t.Provider.DisplayName()}) folder='{t.VaultFolder}' stage='{t.Stage}'{prodTag} tracked={t.LastPushedFingerprints.Count}");
+                    }
+                }
+                return 0;
+            }
+
+            case "add":
+            {
+                if (readOnly) { Console.Error.WriteLine("error: --readonly blocks saving cloud bridge targets."); return 2; }
+                string? name = null;
+                CloudProviderKind? provider = null;
+                string? folder = null;
+                var stage = "dev";
+                var projectOrRepo = string.Empty;
+                string? serviceOrWorker = null;
+                string? providerEnv = null;
+                string? cwd = null;
+
+                for (var i = 0; i < rest.Count;)
+                {
+                    switch (rest[i])
+                    {
+                        case "--provider":
+                            if (i + 1 >= rest.Count) { Console.Error.WriteLine("error: --provider requires cloudflare, github, or railway"); return 2; }
+                            provider = CloudProviderKindExtensions.Parse(rest[i + 1]);
+                            if (provider is null) { Console.Error.WriteLine($"error: unsupported provider '{rest[i + 1]}'"); return 2; }
+                            i += 2;
+                            break;
+                        case "--folder":
+                            if (i + 1 >= rest.Count) { Console.Error.WriteLine("error: --folder requires a vault folder name"); return 2; }
+                            folder = rest[i + 1];
+                            i += 2;
+                            break;
+                        case "--stage":
+                            if (i + 1 >= rest.Count) { Console.Error.WriteLine("error: --stage requires a value"); return 2; }
+                            stage = rest[i + 1];
+                            i += 2;
+                            break;
+                        case "--project":
+                        case "--repo":
+                            if (i + 1 >= rest.Count) { Console.Error.WriteLine($"error: {rest[i]} requires a value"); return 2; }
+                            projectOrRepo = rest[i + 1];
+                            i += 2;
+                            break;
+                        case "--service":
+                        case "--worker":
+                            if (i + 1 >= rest.Count) { Console.Error.WriteLine($"error: {rest[i]} requires a value"); return 2; }
+                            serviceOrWorker = rest[i + 1];
+                            i += 2;
+                            break;
+                        case "--env":
+                            if (i + 1 >= rest.Count) { Console.Error.WriteLine("error: --env requires a value"); return 2; }
+                            providerEnv = rest[i + 1];
+                            i += 2;
+                            break;
+                        case "--cwd":
+                            if (i + 1 >= rest.Count) { Console.Error.WriteLine("error: --cwd requires a directory"); return 2; }
+                            cwd = Path.GetFullPath(rest[i + 1]);
+                            i += 2;
+                            break;
+                        default:
+                            if (name is null && !rest[i].StartsWith('-')) { name = rest[i]; i++; }
+                            else { Console.Error.WriteLine($"error: unknown cloud add option '{rest[i]}'"); return 2; }
+                            break;
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(name) || provider is null || string.IsNullOrWhiteSpace(folder))
+                {
+                    Console.Error.WriteLine("usage: nook-portable-cli cloud add <name> --provider <cloudflare|github|railway> --folder <folder> [--stage <dev|staging|prod>]");
+                    return 2;
+                }
+
+                settings.Integrations.CloudTargets.RemoveAll(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
+                settings.Integrations.CloudTargets.Add(new CloudBridgeTarget
+                {
+                    Name = name.Trim(),
+                    Provider = provider.Value,
+                    VaultFolder = folder.Trim(),
+                    Stage = stage.Trim(),
+                    ProjectOrRepo = projectOrRepo.Trim(),
+                    ServiceOrWorker = serviceOrWorker?.Trim(),
+                    ProviderEnvironment = providerEnv?.Trim(),
+                    WorkingDirectory = cwd
+                });
+                settingsStore.Save(settings);
+                Console.WriteLine($"Saved portable cloud bridge target '{name.Trim()}' ({provider.Value.DisplayName()} <- folder '{folder.Trim()}').");
+                return 0;
+            }
+
+            case "remove":
+            {
+                if (readOnly) { Console.Error.WriteLine("error: --readonly blocks modifying cloud bridge targets."); return 2; }
+                if (rest.Count < 1) { Console.Error.WriteLine("usage: nook-portable-cli cloud remove <name>"); return 2; }
+                var removed = settings.Integrations.CloudTargets.RemoveAll(t => string.Equals(t.Name, rest[0], StringComparison.OrdinalIgnoreCase));
+                if (removed == 0) { Console.Error.WriteLine($"error: target '{rest[0]}' not found"); return 1; }
+                settingsStore.Save(settings);
+                Console.WriteLine($"Removed cloud bridge target '{rest[0]}'.");
+                return 0;
+            }
+
+            case "diff":
+            case "push":
+            {
+                string? targetName = null;
+                var apply = false;
+                string? confirmProd = null;
+                var optIn = false;
+
+                for (var i = 0; i < rest.Count;)
+                {
+                    switch (rest[i])
+                    {
+                        case "--apply": apply = true; i++; break;
+                        case "--dry-run": apply = false; i++; break;
+                        case "--opt-in": optIn = true; i++; break;
+                        case "--confirm-prod":
+                            if (i + 1 >= rest.Count) { Console.Error.WriteLine("error: --confirm-prod requires the exact target name"); return 2; }
+                            confirmProd = rest[i + 1];
+                            i += 2;
+                            break;
+                        default:
+                            if (targetName is null && !rest[i].StartsWith('-')) { targetName = rest[i]; i++; }
+                            else { Console.Error.WriteLine($"error: unknown cloud {action} option '{rest[i]}'"); return 2; }
+                            break;
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(targetName))
+                {
+                    Console.Error.WriteLine($"usage: nook-portable-cli cloud {action} <target-name>{(action == "push" ? " [--apply] [--confirm-prod <target-name>]" : "")}");
+                    return 2;
+                }
+
+                if (action == "push" && apply && readOnly)
+                {
+                    Console.Error.WriteLine("error: --readonly blocks pushing secrets to cloud providers (run without --apply for dry-run diff).");
+                    return 2;
+                }
+
+                if (!settings.Integrations.AllowCloudBridges && !optIn)
+                {
+                    Console.Error.WriteLine("error: Cloud bridges are disabled by default (opt-in). Enable in Nook Portable -> Tools -> Integrations & Bridges, or pass --opt-in.");
+                    return 1;
+                }
+
+                var target = settings.Integrations.CloudTargets.FirstOrDefault(t => string.Equals(t.Name, targetName, StringComparison.OrdinalIgnoreCase));
+                if (target is null) { Console.Error.WriteLine($"error: cloud target '{targetName}' not found."); return 1; }
+
+                if (action == "push" && apply)
+                {
+                    var pre = CloudSecretBridge.ValidatePushPreconditions(target, apply: true, confirmProd, isReadOnly: readOnly);
+                    if (!pre.CanExecutePush) { Console.Error.WriteLine($"error: {pre.BlockingReason}"); return 2; }
+                }
+
+                var doc = UnlockPortableVault(vaultPath, keyfilePath);
+                if (doc is null) return 1;
+                var vars = VaultStore.ResolveEnvironment(target.VaultFolder, doc)?.Variables ?? new Dictionary<string, string>();
+
+                try
+                {
+                    if (action == "diff")
+                    {
+                        var plan = CloudSecretBridge.RunDiffAsync(target, vars).GetAwaiter().GetResult();
+                        PrintCloudDiffPlan(plan, jsonOut);
+                        return 0;
+                    }
+
+                    var execRes = CloudSecretBridge.ExecutePushAsync(target, vars, apply: apply, confirmProdTarget: confirmProd, isReadOnly: readOnly).GetAwaiter().GetResult();
+                    if (execRes.Succeeded && !execRes.WasDryRun && execRes.PushedKeyCount > 0 && !readOnly)
+                    {
+                        settingsStore.Save(settings);
+                    }
+                    if (jsonOut) Console.WriteLine(JsonSerializer.Serialize(execRes, PrettyJson));
+                    else
+                    {
+                        PrintCloudDiffPlan(execRes.Plan, jsonOut: false);
+                        Console.WriteLine($"\n{execRes.Message}");
+                    }
+                    return execRes.Succeeded ? 0 : 1;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"error: {ex.Message}");
+                    return 1;
+                }
+            }
+
+            default:
+                Console.Error.WriteLine($"error: unknown cloud subcommand '{action}'");
+                return 2;
+        }
+    }
+
+    private static void PrintCloudDiffPlan(CloudDiffPlan plan, bool jsonOut)
+    {
+        if (jsonOut) { Console.WriteLine(JsonSerializer.Serialize(plan, PrettyJson)); return; }
+        var prodBanner = plan.IsProductionStage ? " [PRODUCTION]" : string.Empty;
+        Console.WriteLine($"Cloud Diff Plan: {plan.TargetName} ({plan.Provider.DisplayName()}, stage={plan.Stage}{prodBanner}) <- folder '{plan.VaultFolder}'");
+        Console.WriteLine($"  Added: {plan.AddedCount} | Changed: {plan.ChangedCount} | Unchanged: {plan.UnchangedCount} | Remote Drift: {plan.RemoteDriftCount} | Remote Only: {plan.RemoteOnlyCount}");
+        foreach (var item in plan.Items)
+        {
+            var fp = item.LocalFingerprintPrefix is not null ? $" sha256:{item.LocalFingerprintPrefix}" : "";
+            Console.WriteLine($"  [{item.Kind}] {item.Key}{fp} — {item.Message}");
+        }
+    }
+
+    private static List<string> ParseCsvList(string raw) =>
+        raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private sealed class AsyncDisposableSyncAdapter(HostPinnedCredentialProxyServer server) : IDisposable
+    {
+        public HostPinnedCredentialProxyServer Server { get; } = server;
+        public void Dispose() => Server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
     private static void PrintUsage(PortableWorkspace ws)
     {
         Console.WriteLine(
@@ -957,6 +1579,11 @@ internal static class Program
               nook-portable-cli ssh-keygen [--comment <text>] [--save <folder>]
               nook-portable-cli jwt-inspect <jwt-token>
               nook-portable-cli scan <directory> [--folder <name>] [--include-examples] [--no-code] [--dry-run] [--json]
+              nook-portable-cli inject <template-file|-> [--out <path>] [--dry-run] [--allow-missing] [--allow-folders <a,b>]
+              nook-portable-cli guard [--staged] [<path>] [--folder <name>] [--install-hook] [--force] [--json]
+              nook-portable-cli mcp [--allow-folders <a,b>] [--config-json] [--opt-in]
+              nook-portable-cli proxy [--allow-host <host>]... [--allow-note-hosts] [--port <port>] [--ttl <sec>] [--opt-in]
+              nook-portable-cli cloud <list|add|remove|diff|push> ...
               nook-portable-cli import-dotenv <file> [--folder <name>]
               nook-portable-cli export-backup <output.nookbackup>
               nook-portable-cli doctor [--json]
@@ -965,6 +1592,7 @@ internal static class Program
               --vault <path>      Target a specific vault.nook or .nookbackup
               --keyfile <path>    Supply 2FA keyfile for Keyfile-protected vaults (or env NOOK_KEYFILE)
               --no-agent          Bypass the unlocked NookPortable.exe local named-pipe bridge
+              --readonly          Enforce read-only mode (blocks vault/settings writes, hooks, cloud pushes)
               --json              Output machine-readable JSON
             """);
     }

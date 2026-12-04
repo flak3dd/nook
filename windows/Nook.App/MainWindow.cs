@@ -37,7 +37,7 @@ namespace Nook.App;
 
 internal sealed partial class MainWindow : Window
 {
-    private enum OverlayMode { None, Settings, SmartImport, EndpointEditor, SecretLifecycle, SecurityHealth, ConflictRecovery }
+    private enum OverlayMode { None, Settings, SmartImport, EndpointEditor, SecretLifecycle, SecurityHealth, ConflictRecovery, Integrations }
     private enum SmartImportTab { Paste, DirectoryScan, VaultImport, EnvDiff }
     private enum SettingsTab { General, Appearance, Security, BackupRecovery, Advanced }
 
@@ -111,6 +111,7 @@ internal sealed partial class MainWindow : Window
     private string? _diffStatus;
     private string _importFolderOverride = string.Empty;
     private string? _importStatus;
+    private readonly IntegrationsOverlayState _integrationsState = new();
 
     private NoteItem? _undoPreviousNote;
     private List<Guid>? _undoCreatedIds;
